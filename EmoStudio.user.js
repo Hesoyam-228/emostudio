@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.5
+// @version      1.15.6
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -9233,9 +9233,15 @@
     if (!m || !m.messageId) return null;
     const ts = Date.parse(m.ts) || 0, og = m.originator || {}, who = og.username || '', d = m.messageData || {};
     if (m.messageClass === 'class.earning') {
-      const box = saleBox(d) || {}, o = box.order || {}, dev = o.deviation || {};
+      const box = saleBox(d), o = (box && box.order) || {}, dev = o.deviation || {};
+      // сумма: число, строка «3.33» или объект { amount | value } — не поняли, null
+      const num = (v) => (v == null ? null : typeof v === 'object' ? num(v.amount != null ? v.amount : v.value) : Number.isFinite(+v) ? +v : null);
+      const profit = num(o.profit) != null ? num(o.profit) : num(o.amount);
+      // в «заработке» бывают не только продажи (выплата, перевод заработка, возврат): нет заказа или сумма не больше нуля —
+      // это не продажа, не звеним (раньше приходило «Продано! +$0.00»)
+      if (!box || (profit != null && profit <= 0)) return { id: m.messageId, ts, kind: 'other' };
       return { id: m.messageId, f: m.folderId, uid: og.userId || 0, ts, kind: 'sale', who, title: dev.title || o.productName || '', url: dev.url || o.productUrl || '',
-        profit: +(o.profit != null ? o.profit : o.amount) || 0, thumb: saleThumb(dev), thanked: !!box.interactionComment, canThank: !!box.order && !m.orphaned };
+        profit, thumb: saleThumb(dev), thanked: !!box.interactionComment, canThank: !m.orphaned };
     }
     const p = d.pointsTransaction;
     if (p && who && p.points > 0) return { id: m.messageId, ts, kind: 'gift', who, points: p.points };
@@ -9427,7 +9433,7 @@
       ? (sales.length > 1 ? 'продано ' + sales.length + ' ' + cmN(sales.length, 'картинка', 'картинки', 'картинок') : away ? 'продано' : 'продано!')
       : gifts.length > 1 ? gifts.length + ' ' + cmN(gifts.length, 'подарок', 'подарка', 'подарков') : away ? 'подарок' : 'подарок!';
     const head = away ? 'Пока вас не было: ' + what : what[0].toUpperCase() + what.slice(1);
-    const amount = sales.length ? '+$' + money.toFixed(2) : '+' + pts + ' Points';
+    const amount = sales.length ? (money > 0 ? '+$' + money.toFixed(2) : '') : '+' + pts + ' Points';
     const name = one ? (one.url ? '<a class="nm" target="_blank" rel="noopener">' + esc(one.title) + '</a>' : '<span class="nm">' + esc(one.title) + '</span>')
       : sales.length ? '<span class="nm">' + esc(sales.map((x) => x.title).join(', ')) + '</span>'
         : '<span class="nm">от ' + esc(who.join(', ')) + '</span>';
