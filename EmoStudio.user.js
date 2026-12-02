@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.7
+// @version      1.15.8
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1907,6 +1907,9 @@
     let items = [];
     const take = (e, txt) => {
       if (inHost(e) || trigger.contains(e) || e.contains(trigger) || !schVisible(e)) return;
+      // в виде «списком» на странице за окном есть свои «12:00 PM» — берём только то, что реально видно сверху (не закрыто окном)
+      const rc = e.getBoundingClientRect(), top = document.elementFromPoint(rc.left + rc.width / 2, rc.top + rc.height / 2);
+      if (!top || !(e.contains(top) || top.contains(e))) return;
       const min = parseClockStrict(txt);
       if (min != null) items.push({ el: e, min });
     };
@@ -1935,7 +1938,7 @@
     // если список подгружается по мере прокрутки — докручиваем, пока нужный час не появится
     const sc = scrollBoxOf(opts[0].el);
     let hit = null;
-    for (let i = 0; i < 16; i++) {
+    for (let i = 0; i < 40; i++) {
       opts = timeOpts(trigger) || opts;
       hit = opts.find((o) => o.min === want && usable(o)) || null;
       if (hit || !sc) break;
