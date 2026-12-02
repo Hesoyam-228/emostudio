@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.8
+// @version      1.15.9
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1161,7 +1161,7 @@
     catch (e) { return zoneOf(tz); }
   }
 
-  const SCH_LEAD = 60000; // запас на заполнение окна DA
+  const SCH_LEAD = 120000; // запас на заполнение окна DA
   const hk = (ms) => Math.round(ms / 60000); // номер минуты — ключ для «занятого» времени (раньше был час)
   // Ближайший целый час по часам компьютера: 16:35 → 17:00
   function nextHourMs(tz) {
@@ -1979,7 +1979,7 @@
   // Время в новом окне DA: поле-список с шагом 15 минут, в которое можно ещё и вписать любые минуты.
   // Порядок: 1) клик по точному пункту списка 2) вписать «6:07 PM» 3) ближайшее из списка.
   // После каждого шага читаем, что реально стоит в поле, — «вроде выбрал» не считается.
-  async function schSetTime(tEl, p, today) {
+  async function schSetTime(tEl, p, today, alt) {
     const want = p.h * 60 + p.mi;
     const txt = (p.h % 12 || 12) + ':' + pad2(p.mi) + ' ' + (p.h < 12 ? 'AM' : 'PM');
     const inp = () => (/^input$/i.test(tEl.tagName) ? tEl : tEl.querySelector('input'));
@@ -1991,9 +1991,9 @@
       await schWait(() => !timeOpts(tEl), 1200);
     };
     // 1) точный пункт списка (минуты кратны 15)
-    if (want % 15 === 0) {
+    if (want % 15 === 0 && !alt) {
       const r = await schPickTime(tEl, p, today, true);
-      if (r.ok) { await sleep(200); const g = readT(); if (g == null || g === want) return { ok: true, min: want }; }
+      if (r.ok) { await sleep(400); if (readT() === want) return { ok: true, min: want }; }
     }
     // 2) вписать время (сначала без Enter — Enter может отправить окно целиком)
     const i = inp();
@@ -2006,17 +2006,17 @@
         try { ok = document.execCommand('insertText', false, txt); } catch (e) { /* ignore */ }
         if (!ok || (i.value || '').trim() !== txt) schSetValue(i, txt);
         await sleep(250);
-        if (a === 1) { schKey(i, 'Enter'); await sleep(350); }
+        if (a === 1 || alt) { schKey(i, 'Enter'); await sleep(350); }
         await closeList();
         try { i.blur(); } catch (e) { /* ignore */ }
-        await sleep(250);
+        await sleep(400);
         if (readT() === want) return { ok: true, min: want };
       }
     }
     // 3) ближайшее из списка
     const r = await schPickTime(tEl, p, today, false);
     if (!r.ok) return r;
-    await sleep(200);
+    await sleep(400);
     const g = readT(), got = g != null ? g : r.min;
     return { ok: true, rounded: got !== want, min: got };
   }
@@ -2125,7 +2125,7 @@
     }
     const p = partsIn(ms, 'local');
     const isToday = todayIn('local') === p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
-    let rounded = false, gotMin = p.h * 60 + p.mi;
+    let rounded = false, gotMin = p.h * 60 + p.mi, tElRef = null;
     if ((dEl.getAttribute('type') || '').toLowerCase() === 'datetime-local') {
       if (!(await fillField(dEl, p.y + '-' + pad2(p.mo) + '-' + pad2(p.d) + 'T' + pad2(p.h) + ':' + pad2(p.mi)))) return { ok: false, reason: 'Не удалось ввести дату и время' };
     } else {
@@ -2138,6 +2138,7 @@
       await sleep(250);
       const tEl = await schWait(() => resolveT('time', dEl), 3500);
       if (!tEl) return { ok: false, reason: 'Не нашёл поле времени' };
+      tElRef = tEl;
       if (isTextInput(tEl) && (tEl.getAttribute('type') || '').toLowerCase() === 'time') {
         if (!(await fillField(tEl, fmtTimeFor(tEl, p)))) return { ok: false, reason: 'Не удалось ввести время' };
       } else if (tEl.tagName === 'SELECT') {
@@ -2151,13 +2152,29 @@
       }
     }
     await sleep(350);
-    const cf = await schWait(() => { const b = resolveT('confirm', opener); return b && !isOff(b) ? b : null; }, 4000);
-    if (!cf) return { ok: false, reason: 'Кнопка Save недоступна — дата или время не выбрались' };
+    const saveBtn = () => { const b = resolveT('confirm', opener); return b && !isOff(b) ? b : null; };
+    let cf = await schWait(saveBtn, 2500);
+    // Save серый (поле времени красное) — время не встало: пробуем другим способом, до двух раз
+    for (let a = 0; a < 2 && !cf && tElRef && tElRef.isConnected; a++) {
+      const r2 = await schSetTime(tElRef, p, isToday, a === 0);
+      if (r2.ok) { rounded = !!r2.rounded; if (r2.min != null) gotMin = r2.min; }
+      cf = await schWait(saveBtn, 2500);
+    }
+    if (!cf) return { ok: false, reason: 'Кнопка Save недоступна — время не встало (поле красное: возможно, оно уже прошло)' };
     // ---- ПАТЧ, БЛОК 4: ждём реального закрытия окна, а не любого успешного POST ----
     const hadModal = !!findModal();
     schPress(cf);
     const closed = () => (hadModal ? !findModal() : (!dEl.isConnected || !schVisible(dEl)));
-    await schWait(() => closed() || badMut(mark), 8000);
+    await schWait(() => closed() || badMut(mark), 4500);
+    // окно не закрылось и сервер молчит — клик не дошёл: жмём Save ещё (напрямую, потом с клавиатуры)
+    for (let a = 0; a < 3 && !closed() && !badMut(mark) && !okMut(mark); a++) {
+      const b2 = saveBtn() || resolveT('confirm', opener) || cf;
+      if (!b2) break;
+      if (a === 0) { try { b2.focus({ preventScroll: true }); b2.click(); } catch (e) { schPress(b2); } }
+      else if (a === 1) { schPress(b2); schKey(b2, 'Enter'); }
+      else schKey(b2, ' ');
+      await schWait(() => closed() || badMut(mark), 4000);
+    }
     await sleep(350);
     const bad = badMut(mark);
     if (bad) return { ok: false, http: bad.status, reason: 'Сервер ответил ' + bad.status + (bad.resp ? ' («' + bad.resp.slice(0, 70) + '»)' : '') };
