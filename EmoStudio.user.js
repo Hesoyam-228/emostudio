@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.6
+// @version      1.15.7
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1065,12 +1065,13 @@
       const m = /^(\d{1,2})(?::(\d{2}))?\s*([ap])\.?\s*m?\.?$/i.exec(tok) || /^(\d{1,2})(?::(\d{2}))?()$/.exec(tok);
       let h = m ? +m[1] : NaN;
       if (m && m[3]) { if (h < 1 || h > 12) h = NaN; else h = (h % 12) + (/p/i.test(m[3]) ? 12 : 0); }
-      if (!(h >= 0 && h <= 23)) { bad.push(tok); return; }
-      times.push(String(h).padStart(2, '0') + ':00');
+      const mi = m && m[2] ? +m[2] : 0;
+      if (!(h >= 0 && h <= 23) || mi > 59) { bad.push(tok); return; }
+      times.push(String(h).padStart(2, '0') + ':' + String(mi).padStart(2, '0'));
     });
     return { times, bad };
   }
-  const rinoFmt = (t) => { const h = +t.slice(0, 2); return (h % 12 || 12) + (h < 12 ? 'AM' : 'PM'); };
+  const rinoFmt = (t) => { const h = +t.slice(0, 2), mi = +t.slice(3, 5) || 0; return (h % 12 || 12) + (mi ? ':' + String(mi).padStart(2, '0') : '') + (h < 12 ? 'AM' : 'PM'); };
   const rinoText = (list) => { const rows = []; for (let i = 0; i < list.length; i += 5) rows.push(list.slice(i, i + 5).map(rinoFmt).join(', ')); return rows.join('\n'); };
   const schDefaults = () => ({
     mode: 'interval',              // slots — «в заданное время», interval — «с интервалом»
@@ -1096,11 +1097,11 @@
   try { const o = JSON.parse(GM_getValue('sch', 'null')); if (o && typeof o === 'object') sch = Object.assign(sch, o); } catch (e) { /* значения по умолчанию */ }
   sch.tz = 'local';
   // DA принимает только целые часы
-  const hr00 = (s) => { const m = /^(\d{1,2})/.exec(String(s || '')); return String(m ? Math.min(23, +m[1]) : 18).padStart(2, '0') + ':00'; };
+  const hr00 = (s) => { const m = /^(\d{1,2})(?::(\d{2}))?/.exec(String(s || '')); return m ? String(Math.min(23, +m[1])).padStart(2, '0') + ':' + String(Math.min(59, +(m[2] || 0))).padStart(2, '0') : '18:00'; };
   sch.times = [...new Set((Array.isArray(sch.times) ? sch.times : []).map(hr00))];
   if (!sch.times.length) sch.times = ['18:00'];
   sch.winFrom = hr00(sch.winFrom); sch.winTo = hr00(sch.winTo);
-  if (sch.unit !== 'day') sch.unit = 'hour';
+  if (sch.unit !== 'day' && sch.unit !== 'min') sch.unit = 'hour'; // hour — час, min — минуты, day — дни
   if (!Array.isArray(sch.days) || sch.days.length !== 7) sch.days = [1, 1, 1, 1, 1, 1, 1];
   if (!Array.isArray(sch.booked)) sch.booked = [];
   if (!/^\d{4}-\d{2}-\d{2}$/.test(sch.intDay || '')) sch.intDay = '';
@@ -1108,7 +1109,7 @@
   // дальше переключатель «Время» хранит своё
   if (!sch.winV) { if (!sch.win) { sch.winFrom = '00:00'; sch.winTo = '23:00'; } sch.win = true; sch.winV = 2; }
   sch.jump = Math.max(0, sch.jump | 0); sch.from = Math.max(1, sch.from | 0);
-  if (!Array.isArray(sch.rinoTimes) || !sch.rinoTimes.length || sch.rinoTimes.some((t) => !/^\d{2}:00$/.test(t))) sch.rinoTimes = RINO_DEF.slice();
+  if (!Array.isArray(sch.rinoTimes) || !sch.rinoTimes.length || sch.rinoTimes.some((t) => !/^\d{2}:\d{2}$/.test(t))) sch.rinoTimes = RINO_DEF.slice();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(sch.rinoDate || '')) sch.rinoDate = '';
   sch.rinoStart = Math.min(Math.max(0, sch.rinoStart | 0), sch.rinoTimes.length - 1);
   if (!sch.rinoBase || typeof sch.rinoBase !== 'object' || !sch.rinoBase.day || typeof sch.rinoBase.h !== 'object') sch.rinoBase = null;
@@ -1161,20 +1162,29 @@
   }
 
   const SCH_LEAD = 60000; // запас на заполнение окна DA
-  const hk = (ms) => Math.round(ms / 3600000); // номер часа — ключ для «занятых» часов
+  const hk = (ms) => Math.round(ms / 60000); // номер минуты — ключ для «занятого» времени (раньше был час)
   // Ближайший целый час по часам компьютера: 16:35 → 17:00
   function nextHourMs(tz) {
     const e = partsIn(Date.now() + SCH_LEAD, tz);
     return toUtc(e.y, e.mo, e.d, e.h + (e.mi || e.s ? 1 : 0), 0, tz);
   }
+  // Ближайшая минута (для шага в минутах — кратная шагу, если он делит час: 30 мин → :00/:30)
+  function nextMinMs(tz, step) {
+    step = Math.max(1, step | 0);
+    const e = partsIn(Date.now() + SCH_LEAD, tz);
+    let mins = e.h * 60 + e.mi + (e.s ? 1 : 0);
+    if (step > 1 && 60 % step === 0) mins = Math.ceil(mins / step) * step;
+    return toUtc(e.y, e.mo, e.d, 0, mins, tz);
+  }
   // «С интервалом»: день из календаря с часа «с» (мс) или 0, если день не выбран (тогда — сегодня)
   function startRaw(s) {
     const d = pD(s.intDay);
     // «Время» выключено — с начала выбранного дня (сегодня — с ближайшего часа)
-    return d ? toUtc(d[0], d[1], d[2], s.win ? (pT(s.winFrom) || [0])[0] : 0, 0, s.tz) : 0;
+    const w = s.win ? (pT(s.winFrom) || [0, 0]) : [0, 0];
+    return d ? toUtc(d[0], d[1], d[2], w[0], w[1], s.tz) : 0;
   }
   // Старт расписания: выбранное время, но не раньше ближайшего целого часа (прошлое DA не примет)
-  const startMs = (s) => Math.max(nextHourMs(s.tz), startRaw(s));
+  const startMs = (s) => Math.max(s.unit === 'min' ? nextMinMs(s.tz, s.every) : nextHourMs(s.tz), startRaw(s));
   // Строит расписание: массив из n моментов (мс), начиная с ближайшего целого часа (или со своего старта).
   // taken — Map(номер часа → сколько картинок там уже стоит): эти часы пропускаются.
   // дата вкладки RinoAkuma: выбранная или завтра
@@ -1202,7 +1212,7 @@
       });
     }
     const slots = (s.rinoTimes || []).map((t, i) => {
-      const ms = toUtc(d[0], d[1], d[2], +t.slice(0, 2), 0, s.tz), k = hk(ms), c = left.get(k) || 0;
+      const ms = toUtc(d[0], d[1], d[2], +t.slice(0, 2), +t.slice(3, 5) || 0, s.tz), k = hk(ms), c = left.get(k) || 0;
       if (c > 0) { left.set(k, c - 1); return { ms, st: 'ok' }; }
       return { ms, st: ms < lim ? 'past' : i < start ? 'skip' : 'free' };
     });
@@ -1219,7 +1229,7 @@
       const r = rinoSlots(s, taken), idx = r.free.slice(0, n), ds = pad2(r.d[2]) + '.' + pad2(r.d[1]) + '.' + r.d[0];
       idx.forEach((i) => out.push(r.slots[i].ms));
       if (!r.free.length) warns.push('На ' + ds + ' свободных времён из списка нет' + (r.done ? ' — ' + r.done + ' уже заняты картинками' : '') + (r.past.length ? (r.done ? ', ' : ' — ') + r.past.length + ' прошли' : '') + '. Выберите другую дату');
-      else if (r.past.length) warns.push('На ' + ds + ' уже прошло: ' + [...new Set(r.past.map((x) => fmt12(partsIn(x.ms, tz).h, 0)))].slice(0, 5).join(', ') + ' — эти пропускаю, начну с ' + fmt12(partsIn(out[0], tz).h, 0));
+      else if (r.past.length) warns.push('На ' + ds + ' уже прошло: ' + [...new Set(r.past.map((x) => (q => fmt12(q.h, q.mi))(partsIn(x.ms, tz))))].slice(0, 5).join(', ') + ' — эти пропускаю, начну с ' + (q => fmt12(q.h, q.mi))(partsIn(out[0], tz)));
       return { plan: out, idx, warns, first: out[0], free: r.free.length, rino: r };
     }
     if (!s.days.some(Boolean)) return { plan: [], warns: ['Выберите хотя бы один день недели'] };
@@ -1229,11 +1239,11 @@
       taken = new Map();
       (s.booked || []).filter((t) => t > Date.now()).forEach((t) => taken.set(hk(t), (taken.get(hk(t)) || 0) + 1));
     }
-    const first = s.mode === 'interval' ? startMs(s) : nextHourMs(tz);
+    const first = s.mode === 'interval' ? startMs(s) : nextMinMs(tz, 1);
     const per = Math.max(1, s.per | 0);
     let busy = 0, lastLab = '';
     const put = (ms) => {
-      const q = partsIn(ms, tz), lab = q.y + '-' + q.mo + '-' + q.d + '-' + q.h;
+      const q = partsIn(ms, tz), lab = q.y + '-' + q.mo + '-' + q.d + '-' + q.h + ':' + q.mi;
       if (lab === lastLab) return; // осенний перевод часов: один и тот же час на циферблате дважды
       lastLab = lab;
       const room = per - (taken.get(hk(ms)) || 0);
@@ -1257,7 +1267,7 @@
         }
       }
     } else {
-      const every = Math.max(1, s.every | 0);
+      const every = Math.max(1, s.every | 0), stepMs = s.unit === 'min' ? 60000 : 3600000;
       let cur = first;
       const w0 = pT(s.winFrom) || [0, 0], w1 = pT(s.winTo) || [23, 0];
       const wf = w0[0] * 60 + w0[1], wt = w1[0] * 60 + w1[1];
@@ -1267,9 +1277,9 @@
       const norm = (ms) => {
         for (let i = 0; i < 800; i++) {
           const p = partsIn(ms, tz), mins = p.h * 60 + p.mi;
-          if (!dayOk(p)) { ms = toUtc(p.y, p.mo, p.d + 1, s.win ? w0[0] : p.h, 0, tz); continue; }
+          if (!dayOk(p)) { ms = toUtc(p.y, p.mo, p.d + 1, s.win ? w0[0] : p.h, s.win ? w0[1] : p.mi, tz); continue; }
           // вне часов: ещё до начала — к началу сегодня, уже после конца — к началу завтра
-          if (s.win && !inWin(mins)) { ms = toUtc(p.y, p.mo, p.d + (mins < wf ? 0 : 1), w0[0], 0, tz); continue; }
+          if (s.win && !inWin(mins)) { ms = toUtc(p.y, p.mo, p.d + (mins < wf ? 0 : 1), w0[0], w0[1], tz); continue; }
           return ms;
         }
         return ms;
@@ -1278,7 +1288,7 @@
         // «Только этот день»: часы выбранного дня (через полночь — до утра следующего дня), на завтра не идём.
         // Все часы заняты — второй круг в тот же день: ещё по картинке на каждый час, потом третий…
         const p = partsIn(first, tz), m0 = p.h * 60 + p.mi;
-        const dayEnd = !s.win ? toUtc(p.y, p.mo, p.d, 23, 0, tz)
+        const dayEnd = !s.win ? toUtc(p.y, p.mo, p.d, 23, 59, tz)
           : toUtc(p.y, p.mo, p.d + (wf > wt && m0 > wt ? 1 : 0), w1[0], w1[1], tz);
         const hours = [];
         for (let g = 0; g < 500; g++) {
@@ -1286,10 +1296,10 @@
           if (cur > dayEnd) break;
           if (!hours.length || hk(hours[hours.length - 1]) !== hk(cur)) hours.push(cur);
           if (s.unit === 'day') break; // шаг в днях — в одном дне только один час
-          cur += every * 3600000;
+          cur += every * stepMs;
         }
         if (!hours.length) {
-          warns.push('На ' + pad2(p.d) + '.' + pad2(p.mo) + '.' + p.y + (s.win ? ' часы с ' + fmt12(w0[0], 0) + ' до ' + fmt12(w1[0], 0) : ' все часы') + ' уже прошли — выберите другой день');
+          warns.push('На ' + pad2(p.d) + '.' + pad2(p.mo) + '.' + p.y + (s.win ? ' часы с ' + fmt12(w0[0], w0[1]) + ' до ' + fmt12(w1[0], w1[1]) : ' все часы') + ' уже прошли — выберите другой день');
         }
         const have = new Map(hours.map((ms) => [hk(ms), taken.get(hk(ms)) || 0])); // сколько картинок уже на часе
         for (let r = 1; out.length < n && hours.length && r <= 30; r++) {
@@ -1304,8 +1314,8 @@
       for (let g = 0; out.length < n && g < 20000; g++) {
         cur = norm(cur);
         put(cur);
-        if (s.unit === 'day') { const p = partsIn(cur, tz); cur = toUtc(p.y, p.mo, p.d + every, p.h, 0, tz); }
-        else cur += every * 3600000;
+        if (s.unit === 'day') { const p = partsIn(cur, tz); cur = toUtc(p.y, p.mo, p.d + every, p.h, p.mi, tz); }
+        else cur += every * stepMs;
       }
     }
     if (busy) warns.push('Пропущено занятых часов: ' + busy + (s.mode === 'interval' ? ' — выключите «Обходить занятые часы», чтобы начать с текущего часа' : ''));
@@ -1910,7 +1920,7 @@
     items.forEach((o) => { const b = o.el.closest('[role="option"],li,button') || o.el; o.off = isOff(b) || isOff(o.el); });
     return items.length >= 3 ? items : null;
   }
-  async function schPickTime(trigger, p, today) {
+  async function schPickTime(trigger, p, today, exactOnly) {
     const txt0 = normTxt(trigger), hasPh = PLACEHOLDER_RE.test(txt0);
     const expanded = () => trigger.getAttribute('aria-expanded') === 'true';
     let opts = null;
@@ -1936,10 +1946,9 @@
       await sleep(160);
       if (Math.abs(sc.scrollTop - t0) < 2) break;
     }
-    if (!hit) {                                               // нужного часа нет — берём ближайший свободный целый час
+    if (!hit && exactOnly) return { ok: false, reason: 'В списке нет ' + fmt12(p.h, p.mi) };
+    if (!hit) {                                               // точного времени нет — берём ближайшее свободное
       let pool = opts.filter(usable);
-      const hrs = pool.filter((o) => o.min % 60 === 0);
-      if (hrs.length) pool = hrs;
       if (!pool.length) return { ok: false, reason: 'На этот день нет свободного времени' };
       hit = pool[0];
       for (const o of pool) if (Math.abs(o.min - want) < Math.abs(hit.min - want)) hit = o;
@@ -1964,13 +1973,55 @@
     await sleep(250);
     return { ok: true, rounded: picked !== want, min: picked };
   }
+  // Время в новом окне DA: поле-список с шагом 15 минут, в которое можно ещё и вписать любые минуты.
+  // Порядок: 1) клик по точному пункту списка 2) вписать «6:07 PM» 3) ближайшее из списка.
+  // После каждого шага читаем, что реально стоит в поле, — «вроде выбрал» не считается.
+  async function schSetTime(tEl, p, today) {
+    const want = p.h * 60 + p.mi;
+    const txt = (p.h % 12 || 12) + ':' + pad2(p.mi) + ' ' + (p.h < 12 ? 'AM' : 'PM');
+    const inp = () => (/^input$/i.test(tEl.tagName) ? tEl : tEl.querySelector('input'));
+    const readT = () => { const i = inp(); return parseClockStrict(i && i.value ? i.value : normTxt(tEl)); };
+    const closeList = async () => {
+      if (!timeOpts(tEl)) return;
+      const t = findLeaf(/^publish at/i, [document]);       // клик по подписи окна закрывает список, не трогая окно
+      if (t) schPress(t);
+      await schWait(() => !timeOpts(tEl), 1200);
+    };
+    // 1) точный пункт списка (минуты кратны 15)
+    if (want % 15 === 0) {
+      const r = await schPickTime(tEl, p, today, true);
+      if (r.ok) { await sleep(200); const g = readT(); if (g == null || g === want) return { ok: true, min: want }; }
+    }
+    // 2) вписать время (сначала без Enter — Enter может отправить окно целиком)
+    const i = inp();
+    if (i && !i.readOnly && !i.disabled) {
+      for (let a = 0; a < 2; a++) {
+        schPress(i); try { i.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+        await sleep(250);
+        try { i.select(); } catch (e) { /* ignore */ }
+        let ok = false;
+        try { ok = document.execCommand('insertText', false, txt); } catch (e) { /* ignore */ }
+        if (!ok || (i.value || '').trim() !== txt) schSetValue(i, txt);
+        await sleep(250);
+        if (a === 1) { schKey(i, 'Enter'); await sleep(350); }
+        await closeList();
+        try { i.blur(); } catch (e) { /* ignore */ }
+        await sleep(250);
+        if (readT() === want) return { ok: true, min: want };
+      }
+    }
+    // 3) ближайшее из списка
+    const r = await schPickTime(tEl, p, today, false);
+    if (!r.ok) return r;
+    await sleep(200);
+    const g = readT(), got = g != null ? g : r.min;
+    return { ok: true, rounded: got !== want, min: got };
+  }
   // если время в DA — обычный <select>
   function pickSelect(sel, p, today) {
     const nowD = new Date(), nowM = nowD.getHours() * 60 + nowD.getMinutes();
     let opts = [...sel.options].filter((o) => !o.disabled).map((o) => ({ o, min: parseClock(o.textContent.trim()) }))
       .filter((x) => x.min != null && !(today && x.min <= nowM));
-    const hrs = opts.filter((x) => x.min % 60 === 0);
-    if (hrs.length) opts = hrs;
     if (!opts.length) return { ok: false, reason: 'На этот день нет свободного времени' };
     const want = p.h * 60 + p.mi;
     let best = opts[0];
@@ -2084,14 +2135,14 @@
       await sleep(250);
       const tEl = await schWait(() => resolveT('time', dEl), 3500);
       if (!tEl) return { ok: false, reason: 'Не нашёл поле времени' };
-      if (isTextInput(tEl)) {
+      if (isTextInput(tEl) && (tEl.getAttribute('type') || '').toLowerCase() === 'time') {
         if (!(await fillField(tEl, fmtTimeFor(tEl, p)))) return { ok: false, reason: 'Не удалось ввести время' };
       } else if (tEl.tagName === 'SELECT') {
         const r = pickSelect(tEl, p, isToday);
         if (!r.ok) return r;
         rounded = !!r.rounded; if (r.min != null) gotMin = r.min;
       } else {
-        const r = await schPickTime(tEl, p, isToday);
+        const r = await schSetTime(tEl, p, isToday);
         if (!r.ok) return r;
         rounded = !!r.rounded; if (r.min != null) gotMin = r.min;
       }
@@ -2502,16 +2553,16 @@
 
   function initSched($, sh) {
     sh.addEventListener('scroll', (e) => { if (csOpen && e.target !== csOpen.pop) csClose(); }, true);
-    // поля времени — свои: список целых часов в американском формате (DA минут не принимает)
+    // поля времени — свои: список с шагом 15 минут в американском формате
     const upgradeTime = (inp) => {
       const wrap = document.createElement('span'); wrap.className = 'tp'; wrap.id = inp.id;
       let cur = '18:00';
-      const hs = csMake(Array.from({ length: 24 }, (_, i) => [pad2(i) + ':00', fmt12(i, 0)]), cur,
+      const hs = csMake(Array.from({ length: 96 }, (_, i) => { const h = Math.floor(i / 4), m = (i % 4) * 15; return [pad2(h) + ':' + pad2(m), fmt12(h, m)]; }), cur,
         (v) => { cur = v; wrap.dispatchEvent(new Event('change')); }, inp.getAttribute('aria-label') || 'Время');
       wrap.append(hs.btn);
       Object.defineProperty(wrap, 'value', {
         get: () => cur,
-        set: (v) => { const t = pT(v); if (t) { cur = pad2(t[0]) + ':00'; hs.set(cur); } },
+        set: (v) => { const t = pT(v); if (t) { cur = pad2(t[0]) + ':' + pad2(Math.floor(t[1] / 15) * 15); hs.set(cur); } },
       });
       wrap.value = inp.value || '18:00';
       inp.replaceWith(wrap);
@@ -2583,7 +2634,7 @@
         const s = r.slots[i], m = rnMarks[i];
         const st = m === 'now' ? 'now' : s.st === 'ok' ? 'ok' : m === 'err' ? 'err' : s.st;
         c.className = 'rn-c ' + st + (i === nx && st !== 'now' ? ' next' : '') + (r.start && i === r.start ? ' start' : '');
-        c.title = '№' + (i + 1) + ' → ' + fmt12(+sch.rinoTimes[i].slice(0, 2), 0)
+        c.title = '№' + (i + 1) + ' → ' + fmt12(+sch.rinoTimes[i].slice(0, 2), +sch.rinoTimes[i].slice(3, 5) || 0)
           + (st === 'err' ? ' — не вышло, это время получит следующая картинка' : RN_TIP[s.st] || '')
           + (i === nx ? ' — следующая картинка получит это время' : '') + '. Нажмите, чтобы начать с этого времени';
       });
@@ -2650,7 +2701,7 @@
     // что уже стоит на выбранный день: номер часа → сколько картинок (запоминаем при «Начать сначала»)
     const rinoSnap = () => {
       const t = rnTaken(), d = rinoDay(sch), h = {};
-      for (let x = 0; x < 24; x++) { const k = hk(toUtc(d[0], d[1], d[2], x, 0, sch.tz)); if (t.get(k)) h[k] = t.get(k); }
+      for (let x = 0; x < 1440; x++) { const k = hk(toUtc(d[0], d[1], d[2], Math.floor(x / 60), x % 60, sch.tz)); if (t.get(k)) h[k] = t.get(k); }
       return h;
     };
     $('#sRinoRestart').onclick = () => {
@@ -2745,7 +2796,7 @@
       [...sch.times].sort().forEach((t, i) => {
         const b = document.createElement('button'); b.className = 'tm'; b.title = 'Убрать ' + t;
         b.style.setProperty('--i', i);
-        const s = document.createElement('span'); s.textContent = fmt12(pT(t)[0], 0); b.appendChild(s);
+        const s = document.createElement('span'); s.textContent = fmt12(pT(t)[0], pT(t)[1]); b.appendChild(s);
         b.insertAdjacentHTML('beforeend', tH('<i><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></i>'));
         b.onclick = () => {
           if (sch.times.length < 2) return status('Нужно оставить хотя бы одно время', 'err');
@@ -2761,14 +2812,14 @@
       const v = $('#sTimeNew').value;
       if (!pT(v)) return status('Выберите время', 'err');
       if (sch.times.includes(v)) {
-        status('Время ' + fmt12(pT(v)[0], 0) + ' уже есть в списке', 'err');
+        status('Время ' + fmt12(pT(v)[0], pT(v)[1]) + ' уже есть в списке', 'err');
         const chip = [...$('#sTimes').children].find((c) => c.title === 'Убрать ' + v);
         if (chip) { chip.classList.remove('flash'); void chip.offsetWidth; chip.classList.add('flash'); }
         return;
       }
       sch.times.push(v); schSave(); drawTimes(); render();
-      const t = pT(v); $('#sTimeNew').value = pad2((t[0] + 1) % 24) + ':00';
-      status('Добавлено время ' + fmt12(t[0], 0), 'ok');
+      const t = pT(v); $('#sTimeNew').value = pad2((t[0] + 1) % 24) + ':' + pad2(t[1]);
+      status('Добавлено время ' + fmt12(t[0], t[1]), 'ok');
     };
 
     // ---- дни недели ----
@@ -2797,11 +2848,11 @@
     const sameSch = (d) => JSON.stringify(PRESET_KEYS.map((k) => (k === 'times' ? [...(d.times || [])].sort() : d[k] === undefined ? null : d[k]))) === JSON.stringify(PRESET_KEYS.map((k) => pickSch()[k]));
     // название по умолчанию — из самих настроек
     const presetAuto = () => {
-      const h = (t) => fmt12(+String(t).slice(0, 2), 0);
+      const h = (t) => fmt12(+String(t).slice(0, 2), +String(t).slice(3, 5) || 0);
       if (sch.mode === 'rino') return 'RinoAkuma · ' + sch.rinoTimes.length + ' времён';
       if (sch.mode === 'slots') { const t = [...sch.times].sort(); return t.length > 3 ? 'По времени · ' + t.length + ' ч, с ' + h(t[0]) : 'По времени · ' + t.map(h).join(', '); }
       const all = sch.winFrom === '00:00' && sch.winTo === '23:00';
-      return (all ? 'Весь день' : h(sch.winFrom) + '–' + h(sch.winTo)) + ' · шаг ' + sch.every + (sch.unit === 'day' ? ' дн' : ' ч') + (sch.oneDay ? ' · 1 день' : '');
+      return (all ? 'Весь день' : h(sch.winFrom) + '–' + h(sch.winTo)) + ' · шаг ' + sch.every + (sch.unit === 'day' ? ' дн' : sch.unit === 'min' ? ' мин' : ' ч') + (sch.oneDay ? ' · 1 день' : '');
     };
     // после пресета (или сброса) все поля Студии показывают то, что сейчас в настройках
     function syncSch() {
@@ -2959,11 +3010,12 @@
       // первая — с учётом уже занятых часов
       $('#sStartSub').textContent = sch.mode === 'interval' && plan[0] ? 'первая — ' + fmtNice(plan[0]) + (oneDay ? ', только этот день' : ', потом по шагу')
         : oneDay ? 'только этот день' : 'с этого дня, потом следующие';
-      const wF = pT(sch.winFrom)[0], wT = pT(sch.winTo)[0];
-      $('#sWinOnSub').textContent = sch.win ? 'вкл. — только с ' + fmt12(wF, 0) + ' до ' + fmt12(wT, 0) + ' (часы — на главной)' : 'выкл. — подряд с ближайшего часа, без перерыва';
-      $('#sWinSub').textContent = wF === 0 && wT === 23 ? 'весь день'
-        : wF > wT ? 'через полночь: с ' + fmt12(wF, 0) + ' до ' + fmt12(wT, 0) + ' следующего дня'
-          : oneDay ? 'только в эти часы этого дня, по кругу' : 'только в эти часы, после ' + fmt12(wT, 0) + ' — на следующий день';
+      const wFp = pT(sch.winFrom), wTp = pT(sch.winTo), wF = wFp[0] * 60 + wFp[1], wT = wTp[0] * 60 + wTp[1];
+      const fF = fmt12(wFp[0], wFp[1]), fT = fmt12(wTp[0], wTp[1]);
+      $('#sWinOnSub').textContent = sch.win ? 'вкл. — только с ' + fF + ' до ' + fT + ' (часы — на главной)' : 'выкл. — подряд с ближайшего времени, без перерыва';
+      $('#sWinSub').textContent = wF === 0 && wT >= 1380 ? 'весь день'
+        : wF > wT ? 'через полночь: с ' + fF + ' до ' + fT + ' следующего дня'
+          : oneDay ? 'только в это время этого дня, по кругу' : 'только в это время, после ' + fT + ' — на следующий день';
       $('#sOneDaySub').textContent = oneDay
         ? (cap ? 'часы кончились — снова по кругу в этот же день, по 2, 3… картинки в час' : 'часы этого дня уже прошли')
         : 'выкл. — часы кончились, следующие идут на завтра';
@@ -4692,7 +4744,7 @@
               <div class="row inline"><div><span>Время</span><small id="sWinSub">картинки выходят только в эти часы</small></div>
                 <div class="dts"><span class="dl">с</span><input type="time" id="sWinFrom" aria-label="С какого часа"><span class="dl">до</span><input type="time" id="sWinTo" aria-label="До какого часа"></div></div>
               <div class="row inline"><div><span>Шаг</span><small>через сколько выходит следующая</small></div>
-                <div class="dts">${schStepper('sEvery', 'Шаг')}<select class="sel" id="sUnit" aria-label="Единица"><option value="hour">час</option><option value="day">дн</option></select></div></div>
+                <div class="dts">${schStepper('sEvery', 'Шаг')}<select class="sel" id="sUnit" aria-label="Единица"><option value="min">мин</option><option value="hour">час</option><option value="day">дн</option></select></div></div>
             </div>
             <div id="sRino" hidden>
               <div class="row inline"><div><span>Дата</span><small>день не меняется — все картинки в этот день</small></div>
