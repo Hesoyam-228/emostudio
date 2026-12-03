@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.11
+// @version      1.15.12
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -4757,9 +4757,9 @@
               <span class="ico amber"><svg viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9v11M4 13h16M12 9c-1.5-3-5.5-4-6-1.5S9.5 9 12 9zm0 0c1.5-3 5.5-4 6-1.5S14.5 9 12 9z"/></svg></span>
               <span class="lt"><b>Бейджи и подписки</b><small>Ламы, тортики и подписки в ответ всем из уведомлений</small></span>${CHEV}
             </button>
-            <button class="lrow" id="dsRow" title="Что заходит у ваших работ: темы, топ работ и лучшее время выхода — только читает галерею">
+            <button class="lrow" id="dsRow" title="Что заходит и что продаётся: темы, топ работ, лучшее время выхода и продажи — только читает галерею и уведомления">
               <span class="ico green"><svg viewBox="0 0 24 24"><path d="M4 19.5h16"/><path d="M7 16v-4.5M12 16V6.5M17 16v-7"/></svg></span>
-              <span class="lt"><b>Статистика</b><small>Что заходит: темы, топ работ, лучшее время выхода</small></span>${CHEV}
+              <span class="lt"><b>Статистика</b><small>Что заходит и что продаётся: темы, время, продажи</small></span>${CHEV}
             </button>
             <button class="lrow" id="cmRow" title="Лайки, бесплатные бейджи и ответы всем комментариям на этой странице">
               <span class="ico violet"><svg viewBox="0 0 24 24"><path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/><path d="M8.5 10.5h7"/></svg></span>
@@ -9142,117 +9142,247 @@
   }
 
   // ======================================================================
-  //  СТАТИСТИКА: «Что заходит» — как в программе EmoStudio. Только читает свою галерею
-  //  (просмотры и фавы последних работ) и ничего на DA не меняет: темы из названий, топ работ,
-  //  лучшее время выхода и общий ход аккаунта. Собранное хранится, пока не нажмёте «Обновить»
+  //  СТАТИСТИКА — «Что заходит», как в программе EmoStudio, только шире: показатели с динамикой к прошлому периоду,
+  //  график по дням, лучшее время и дни недели, темы, топ работ, выводы и продажи (из уведомлений DA «Transactions»).
+  //  Период — быстрые кнопки или «Свой период» календарём (как в программе). Только читает, на DA ничего не меняет
   // ======================================================================
   const DS_STOP = new Set(('the and with girl boy her his in on of at a an to by for from into under over after before near my your its is be '
     + 'anthro furry art ai adopt adoptable open closed amp quot nbsp').split(' '));
-  // сколько собирать: как в программе — последние 360 работ; кто выкладывает много (360 — это пара недель),
-  // тем дособираем до двух месяцев, чтобы «90 дней» и ход аккаунта считались не по огрызку, но не больше 1200
-  const DS_MAX = 360, DS_CAP = 1200, DS_DAYS = 60, DS_DAY = 86400000, DS_PERS = ['all', '7', '30', '90'];
-  // у каждого аккаунта своя статистика: { user, at, total, items: [{ id, t, v, f, c, p, u, th, m }] }.
-  // Читаем сохранённое только когда окно понадобилось — не на каждой странице DA
-  const dsCache = {};
-  const dsKey = (u) => String(u || '').toLowerCase();
-  function dsLoad(user) {
-    const k = dsKey(user);
-    if (!k) return null;
-    if (k in dsCache) return dsCache[k];
-    let d = null;
-    try { d = JSON.parse(GM_getValue('daStats_' + k, 'null')); } catch (e) { d = null; }
-    if (!d || typeof d !== 'object' || !Array.isArray(d.items) || !d.user) d = null;
-    return (dsCache[k] = d);
-  }
-  let dsPer = String(GM_getValue('daStatsPer', 'all'));
-  if (!DS_PERS.includes(dsPer)) dsPer = 'all';
-  const dsState = { busy: false, stop: false, best: null };
+  // работы: как в программе — последние 360; кто выкладывает много — до двух месяцев назад (или до начала периода), не больше 3000
+  const DS_MAX = 360, DS_CAP = 3000, DS_DAYS = 60, DS_DAY = 864e5, DS_SALE_PAGES = 80, DS_SALE_CAP = 3000;
+  const DS_PRE = [['7d', '7 дней'], ['30d', '30 дней'], ['month', 'Этот месяц'], ['prev', 'Прошлый месяц'], ['year', 'Этот год'], ['all', 'Всё время']];
+  const DS_WORD = { '7d': 'за 7 дней', '30d': 'за 30 дней', month: 'за этот месяц', prev: 'за прошлый месяц', year: 'за этот год', all: 'за всё время' };
+  const DS_MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
+  const DS_MON_NOM = ['Январь', 'Февраль', 'Март', 'Апрель', 'Май', 'Июнь', 'Июль', 'Август', 'Сентябрь', 'Октябрь', 'Ноябрь', 'Декабрь'];
+  const DS_WD = ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'], DS_WDL = ['понедельник', 'вторник', 'среда', 'четверг', 'пятница', 'суббота', 'воскресенье'];
+  const DS_I = {
+    ref: '<svg viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg>',
+    cal: '<svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
+    l: '<svg viewBox="0 0 24 24"><path d="M15 6l-6 6 6 6"/></svg>', r: '<svg viewBox="0 0 24 24"><path d="M9 6l6 6-6 6"/></svg>',
+    d: '<svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg>',
+    w: '<svg viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="3"/><circle cx="9" cy="10" r="1.8"/><path d="M4 17l5-4.5 4 3.5 3-2.5 4 3.5"/></svg>',
+    f: '<svg viewBox="0 0 24 24"><path d="M12 3.8l2.5 5.1 5.6.8-4 3.9.9 5.6L12 16.6l-5 2.6.9-5.6-4-3.9 5.6-.8z"/></svg>',
+    v: '<svg viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></svg>',
+    s: '<svg viewBox="0 0 24 24"><path d="M12 3v18M16.5 7.5c-.6-1.6-2.3-2.5-4.5-2.5-2.6 0-4.5 1.3-4.5 3.3 0 4.6 9.5 2.5 9.5 7.3 0 2-2 3.4-5 3.4-2.4 0-4.3-1-5-2.8"/></svg>',
+    b: '<svg viewBox="0 0 24 24"><path d="M5 8h14l-1.2 12H6.2z"/><path d="M9 8V6.5a3 3 0 016 0V8"/></svg>',
+    t: '<svg viewBox="0 0 24 24"><path d="M3.5 12.5v-8h8l9 9-8 8z"/><circle cx="8" cy="9" r="1.6"/></svg>',
+    g: '<svg viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9v11M4 13h16M12 9c-1.5-3-5.5-4-6-1.5S9.5 9 12 9zm0 0c1.5-3 5.5-4 6-1.5S14.5 9 12 9z"/></svg>',
+  };
 
-  // «2026-11-20T18:00:03-0800» — в зоне нет двоеточия, Date.parse так не понимает
+  // ---------- мелочи ----------
   const dsTime = (s) => { const t = Date.parse(String(s || '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')); return Number.isFinite(t) ? t : 0; };
   const dsE = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const dsUrl = (u) => (/^https:\/\/[^\s"'<>]+$/.test(String(u || '')) ? String(u) : '');
-  const dsPl = (n, a, b, c) => { const m = Math.abs(n) % 100, k = m % 10; return m > 10 && m < 20 ? c : k === 1 ? a : k >= 2 && k <= 4 ? b : c; };
-  // 4.25 → «4.3», 87.6 → «88», 15400 → «15.4K»
+  const dsUnent = (t) => String(t || '').replace(/&(amp|lt|gt|quot|#39);/g, (m, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
+  const dsPl = (n, a, b, c) => { const m = Math.abs(Math.round(n)) % 100, k = m % 10; return m > 10 && m < 20 ? c : k === 1 ? a : k >= 2 && k <= 4 ? b : c; };
   const dsN = (v) => {
     v = +v || 0;
-    if (v >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
-    if (v >= 1e4) return (v / 1e3).toFixed(v >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'K';
-    return v >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
+    if (v >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '').replace('.', ',') + 'M';
+    if (v >= 1e4) return (v / 1e3).toFixed(v >= 1e5 ? 0 : 1).replace(/\.0$/, '').replace('.', ',') + 'K';
+    return v >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10).replace('.', ',');
   };
+  const dsMoney = (v) => { v = +v || 0; return '$' + (v >= 1000 ? Math.round(v).toLocaleString('en-US') : v >= 100 ? v.toFixed(0) : v.toFixed(2)); };
   const dsAgo = (at) => {
     const m = Math.round((Date.now() - at) / 60000);
     if (m < 1) return 'только что';
     if (m < 60) return m + ' мин назад';
     if (m < 24 * 60) return Math.round(m / 60) + ' ч назад';
-    try { return new Date(at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return new Date(at).toLocaleString(); }
+    const d = new Date(at); return d.getDate() + ' ' + DS_MON[d.getMonth()] + ' в ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
   };
-
-  // ---------- сбор: галерея по 24 работы, не торопясь — как человек листает ----------
-  // сколько всего нужно: 360, а если они моложе двух месяцев — по темпу выкладки до 60 дней (не больше 1200 и не больше, чем есть)
-  function dsGoal(items, total) {
-    const now = Date.now(), old = items.reduce((m, x) => (x.p && x.p < m ? x.p : m), now), days = (now - old) / DS_DAY;
-    const want = days > 1 ? Math.ceil(items.length / days * DS_DAYS) : DS_MAX;
-    return Math.max(1, Math.min(total || DS_CAP, DS_CAP, Math.max(DS_MAX, want)));
+  const dsIso = (d) => d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate());
+  const dsParseD = (s) => { const [y, m, d] = String(s).split('-').map(Number); return new Date(y, (m || 1) - 1, d || 1); };
+  const dsDayStr = (s, year = true) => { const d = typeof s === 'number' ? new Date(s) : dsParseD(s); return d.getDate() + ' ' + DS_MON[d.getMonth()] + (year ? ' ' + d.getFullYear() : ''); };
+  const dsMon3 = (d) => DS_MON[d.getMonth()].slice(0, 3);
+  const dsRangeShort = (a, b) => {
+    const x = dsParseD(a), y = dsParseD(b);
+    return a === b ? x.getDate() + ' ' + dsMon3(x) : x.getMonth() === y.getMonth() && x.getFullYear() === y.getFullYear()
+      ? x.getDate() + '–' + y.getDate() + ' ' + dsMon3(y) : x.getDate() + ' ' + dsMon3(x) + ' – ' + y.getDate() + ' ' + dsMon3(y);
+  };
+  const dsHue = (s) => [...String(s || '?').toLowerCase()].reduce((h, c) => (h * 31 + c.charCodeAt(0)) % 360, 11);
+  const dsSum = (a, f) => a.reduce((s, x) => s + f(x), 0);
+  const dsOldest = (items, def) => items.reduce((m, x) => (x.p && x.p < m ? x.p : m), def);
+  const dsLink = (x) => x.u || (x.id ? 'https://www.deviantart.com/deviation/' + encodeURIComponent(x.id) : '');
+  // ровная кривая без «перелётов» ниже нуля (монотонная кубическая)
+  function dsSmooth(p) {
+    const f = (q) => q[0].toFixed(1) + ',' + q[1].toFixed(1);
+    if (p.length < 3) return 'M' + p.map(f).join(' L');
+    const n = p.length, dx = [], m = [], t = [];
+    for (let i = 0; i < n - 1; i++) { dx[i] = p[i + 1][0] - p[i][0] || 1e-6; m[i] = (p[i + 1][1] - p[i][1]) / dx[i]; }
+    t[0] = m[0]; t[n - 1] = m[n - 2];
+    for (let i = 1; i < n - 1; i++) t[i] = m[i - 1] * m[i] <= 0 ? 0 : (m[i - 1] + m[i]) / 2;
+    for (let i = 0; i < n - 1; i++) {
+      if (!m[i]) { t[i] = 0; t[i + 1] = 0; continue; }
+      const a = t[i] / m[i], b = t[i + 1] / m[i], s = a * a + b * b;
+      if (s > 9) { const k = 3 / Math.sqrt(s); t[i] = k * a * m[i]; t[i + 1] = k * b * m[i]; }
+    }
+    let d = 'M' + f(p[0]);
+    for (let i = 0; i < n - 1; i++) { const h = dx[i] / 3; d += ' C' + f([p[i][0] + h, p[i][1] + h * t[i]]) + ' ' + f([p[i + 1][0] - h, p[i + 1][1] - h * t[i + 1]]) + ' ' + f(p[i + 1]); }
+    return d;
   }
-  const dsUnent = (t) => String(t || '').replace(/&(amp|lt|gt|quot|#39);/g, (m, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
-  async function dsFetch(user, items, onStep) {
-    let offset = 0, total = 0, goal = DS_MAX;
-    while (items.length < goal && !dsState.stop) {
+  const dsNice = (v) => { if (v <= 0) return 1; const e = Math.pow(10, Math.floor(Math.log10(v))), q = v / e; return ([1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((x) => q <= x + 1e-9) || 10) * e; };
+
+  // ---------- хранение: у каждого аккаунта свои работы и продажи; читаем, только когда окно понадобилось ----------
+  const dsCache = {}, dsSaleCache = {};
+  const dsKey = (u) => String(u || '').toLowerCase();
+  function dsLoadIn(store, pre, user, ok) {
+    const k = dsKey(user);
+    if (!k) return null;
+    if (k in store) return store[k];
+    let d = null;
+    try { d = JSON.parse(GM_getValue(pre + k, 'null')); } catch (e) { d = null; }
+    if (!d || typeof d !== 'object' || !ok(d)) d = null;
+    return (store[k] = d);
+  }
+  const dsLoad = (u) => dsLoadIn(dsCache, 'daStats_', u, (d) => Array.isArray(d.items) && !!d.user);
+  const dsSalesLoad = (u) => dsLoadIn(dsSaleCache, 'daSales_', u, (d) => Array.isArray(d.items));
+  function dsKeep(store, pre, user, d) {
+    store[dsKey(user)] = d;
+    try { GM_setValue(pre + dsKey(user), JSON.stringify(d)); } catch (e) { /* не сохранилось — покажем и так */ }
+  }
+  // ссылку и превью храним только у работ, которые могут попасть в топ: 40 лучших и по 8 лучших каждой недели
+  function dsSlim(d) {
+    const keep = new Set(d.items.slice().sort((a, b) => b.f - a.f).slice(0, 40).map((x) => x.id)), wk = {};
+    d.items.forEach((x) => { const w = Math.floor(((x.p || 0) / DS_DAY + 3) / 7); (wk[w] = wk[w] || []).push(x); });
+    Object.values(wk).forEach((a) => a.sort((x, y) => y.f - x.f || y.v - x.v).slice(0, 8).forEach((x) => keep.add(x.id)));
+    d.items.forEach((x) => { if (!keep.has(x.id)) { delete x.th; delete x.u; } });
+    return d;
+  }
+
+  // ---------- период ----------
+  let dsPer = { preset: '30d' };
+  try {
+    const o = JSON.parse(GM_getValue('daStatsPer2', 'null'));
+    if (o && (DS_PRE.some((p) => p[0] === o.preset) || (o.preset === 'custom' && /^\d{4}-\d{2}-\d{2}$/.test(o.from) && /^\d{4}-\d{2}-\d{2}$/.test(o.to)))) dsPer = o;
+  } catch (e) { /* по умолчанию — 30 дней */ }
+  function dsRange(p) {
+    p = p || dsPer;
+    if (p.preset === 'all') return { all: true, from: 0, to: Infinity };
+    const t = new Date(); t.setHours(0, 0, 0, 0);
+    const y = t.getFullYear(), m = t.getMonth(), back = (n) => new Date(y, m, t.getDate() - n + 1);
+    let a = t, b = t;
+    if (p.preset === '7d') a = back(7);
+    else if (p.preset === '30d') a = back(30);
+    else if (p.preset === 'month') a = new Date(y, m, 1);
+    else if (p.preset === 'prev') { a = new Date(y, m - 1, 1); b = new Date(y, m, 0); }
+    else if (p.preset === 'year') a = new Date(y, 0, 1);
+    else if (p.preset === 'custom') { a = dsParseD(p.from); b = dsParseD(p.to); if (b < a) [a, b] = [b, a]; }
+    const end = new Date(b.getFullYear(), b.getMonth(), b.getDate() + 1);
+    return { from: a.getTime(), to: end.getTime(), a: dsIso(a), b: dsIso(b), days: Math.round((end - a) / DS_DAY) };
+  }
+  const dsPerWord = () => (dsPer.preset === 'custom' ? 'за ' + dsRangeShort(dsPer.from, dsPer.to) : DS_WORD[dsPer.preset]);
+  // насколько назад собирать под период: сам период и, если он недавний, ещё прошлый такой же — для «▲ 34%»
+  function dsUntil(r, more) {
+    if (r.all) return more ? 0 : null;
+    const pf = r.from - (r.to - r.from);
+    return pf >= Date.now() - 120 * DS_DAY ? pf : r.from;
+  }
+
+  const dsState = { busy: false, stop: false, best: null, k: null, area: null, cal: null, tilt: null, metric: 'f',
+    tab: ['ov', 'time', 'th', 'sale'].includes(GM_getValue('daStatsTab', 'ov')) ? GM_getValue('daStatsTab', 'ov') : 'ov' };
+
+  // ---------- сбор работ: галерея по 24, не торопясь — как человек листает ----------
+  const dsNeedTs = (until) => Math.min(until == null ? Infinity : until, Date.now() - DS_DAYS * DS_DAY);
+  function dsGoal(items, total, until) {
+    const now = Date.now(), span = (now - dsOldest(items, now)) / DS_DAY, back = (now - dsNeedTs(until)) / DS_DAY;
+    const est = span > 1 ? Math.ceil(items.length / span * back) : DS_MAX;
+    return Math.max(1, Math.min(total || DS_CAP, DS_CAP, Math.max(DS_MAX, est)));
+  }
+  async function dsFetch(user, items, until, onStep) {
+    let offset = items.length, total = 0, full = false; // догрузка продолжает с того места, где остановились
+    const seen = new Set(items.map((x) => x.id));
+    while (!dsState.stop) {
       const j = await saleApi('gallection/contents?username=' + encodeURIComponent(user) + '&type=gallery&order=newest&offset=' + offset + '&limit=24&all_folder=true');
       total = Number(j.estimatedTotal) || total;
       for (const r of j.results || []) {
-        if (!r || !r.deviationId || items.some((x) => x.id === String(r.deviationId))) continue;
+        if (!r || !r.deviationId || seen.has(String(r.deviationId))) continue;
+        seen.add(String(r.deviationId));
         const st = r.stats || {};
         items.push({ id: String(r.deviationId), t: dsUnent(r.title), v: +st.views || 0, f: +st.favourites || 0, c: +st.comments || 0,
           p: dsTime(r.publishedTime), u: dsUrl(r.url), th: dsUrl(saleThumb(r)), m: !!r.isMature });
       }
-      goal = dsGoal(items, total);
-      onStep(Math.min(items.length, goal), goal);
-      if (!j.hasMore || !(j.results || []).length) break;
+      onStep(items.length, Math.max(items.length, dsGoal(items, total, until)));
+      if (!j.hasMore || !(j.results || []).length) { full = true; break; }
+      if (items.length >= Math.min(total || DS_CAP, DS_CAP) || (items.length >= DS_MAX && dsOldest(items, Date.now()) <= dsNeedTs(until))) break;
       offset = Number(j.nextOffset) || offset + 24;
       await sleep(500);
     }
-    return { user, at: Date.now(), total: Math.max(total, items.length), items: items.slice(0, DS_CAP) };
+    return { total: full ? items.length : Math.max(total, items.length), full };
+  }
+
+  // ---------- сбор продаж: лента уведомлений «Transactions» (ей же звенит «Продано»), по 10 штук ----------
+  // Сначала свежее — пока не дойдём до уже собранного; потом, если период старше собранного, — дальше вглубь
+  async function dsSalesFetch(user, until, onStep) {
+    const prev = dsSalesLoad(user), have = prev && prev.items.length ? prev : null;
+    const known = new Set(have ? have.items.map((x) => x.id) : []), got = [];
+    const need = until == null ? 0 : until;
+    let pages = 0, end = false, cov = Infinity, joined = false, cursor = '', lastCur = '';
+    const page = async (cur) => {
+      const j = await saleBucket(cur); pages++;
+      let old = Infinity;
+      (j.messages || []).forEach((m) => {
+        const x = saleParse(m);
+        if (!x) return;
+        if (x.ts) old = Math.min(old, x.ts);
+        if (known.has(x.id)) return;
+        known.add(x.id);
+        if (x.kind === 'sale') got.push({ id: x.id, ts: x.ts, k: 's', who: x.who, t: dsUnent(x.title), u: dsUrl(x.url), th: dsUrl(x.thumb), $: +x.profit || 0 });
+        else if (x.kind === 'gift') got.push({ id: x.id, ts: x.ts, k: 'g', who: x.who, pts: +x.points || 0 });
+      });
+      onStep(pages, got.filter((x) => x.k === 's').length);
+      return { old, next: j.hasMore && j.cursor ? j.cursor : '' };
+    };
+    let err = null;
+    // свежее — пока не дойдём до уже собранного (тогда старое не теряется) или до начала нужного периода
+    try {
+      while (pages < DS_SALE_PAGES && !dsState.stop) {
+        const pg = await page(cursor);
+        cov = Math.min(cov, pg.old);
+        if (!pg.next) { end = true; cov = 0; break; }
+        cursor = pg.next;
+        if (have && pg.old <= have.at) { joined = true; break; }
+        if (!have && pg.old < need) break;
+        await sleep(600 + Math.random() * 400);
+      }
+    } catch (e) { err = e; }
+    // DA ответил ошибкой: нечего сохранять или новое ещё не сошлось со старым — старое не трогаем
+    if (err && (cov === Infinity || (have && !joined))) throw err;
+    if (joined) { cov = Math.min(cov, have.cov); end = end || !!have.end; }
+    lastCur = joined ? have.cur || cursor : cursor;
+    // вглубь, если период начинается раньше собранного: с запомненного места, а если оно устарело — подряд
+    if (!err && !end && need < cov && pages < DS_SALE_PAGES && !dsState.stop) {
+      let cur = lastCur;
+      try {
+        while (pages < DS_SALE_PAGES && !dsState.stop && need < cov) {
+          await sleep(600 + Math.random() * 400);
+          let pg;
+          try { pg = await page(cur); } catch (e) { if (cur !== cursor) { cur = cursor; continue; } throw e; }
+          if (pg.old < cov) cov = pg.old;
+          if (!pg.next) { end = true; cov = 0; break; }
+          cur = pg.next;
+        }
+      } catch (e) { err = e; }
+      lastCur = cur;
+    }
+    // уже собранное оставляем, если просмотренное с ним сошлось; иначе — только то, что попало в просмотренный отрезок
+    const overlap = !!have && (joined || cov <= have.at);
+    if (overlap && !joined) { cov = Math.min(cov, have.cov); end = end || !!have.end; }
+    const seen = new Set();
+    const items = got.concat(have ? have.items.filter((x) => overlap || x.ts >= cov) : [])
+      .filter((x) => (seen.has(x.id) ? false : seen.add(x.id))).sort((a, b) => b.ts - a.ts).slice(0, DS_SALE_CAP);
+    const d = { at: Date.now(), items, cov: end ? 0 : (cov === Infinity ? Date.now() : cov), end, cur: end ? '' : lastCur };
+    dsKeep(dsSaleCache, 'daSales_', user, d);
+    // собранное до ошибки сохранено — остальное можно догрузить
+    return err ? Object.assign({ err }, d) : d;
   }
 
   // ---------- подсчёт ----------
-  // Возраст и периоды — от момента сбора: цифры в сохранённом — снимок на тот час, и «7 дней» — это 7 дней до него.
-  // Свежие работы (младше 3 дней) ещё набирали фавы — в средних и темах только «отстоявшиеся»
-  function dsSum(d, per) {
-    const now = d.at || Date.now();
-    const items = per === 'all' ? d.items : d.items.filter((x) => x.p && now - x.p <= per * DS_DAY);
-    const settled = items.filter((x) => !x.p || now - x.p >= 3 * DS_DAY), base = settled.length ? settled : items, n = base.length || 1;
-    const avgF = base.reduce((s, x) => s + x.f, 0) / n, avgV = base.reduce((s, x) => s + x.v, 0) / n;
-    // темы — по словам из названий: слово встречается хотя бы в нескольких работах — средние фавы этих работ
-    const words = new Map();
-    base.forEach((x) => {
-      new Set(x.t.toLowerCase().match(/[a-z]{3,}/g) || []).forEach((w) => {
-        if (DS_STOP.has(w)) return;
-        if (!words.has(w)) words.set(w, []);
-        words.get(w).push(x.f);
-      });
-    });
-    const minN = base.length >= 60 ? 4 : base.length >= 25 ? 3 : 2;
-    const th = [...words].filter(([, v]) => v.length >= minN).map(([w, v]) => ({ w, f: v.reduce((a, b) => a + b, 0) / v.length, n: v.length }))
-      .sort((a, b) => b.f - a.f || b.n - a.n);
-    // «заходят слабее» — заметно ниже среднего и только когда тем хватает, чтобы сравнивать
-    const weak = th.length >= 8 ? th.filter((t) => t.f < avgF * 0.8).slice(-6).reverse() : [];
-    const hot = th.filter((t) => !weak.includes(t)).slice(0, 14);
-    const top = items.slice().sort((a, b) => b.f - a.f || b.v - a.v).slice(0, 8);
-    return { count: items.length, fresh: items.length - settled.length, base: base.length, avgF, avgV, themes: hot, weak, top };
-  }
-  // по часу выхода (часы компьютера — как у планировщика): [сумма фавов, сколько работ] × 24
-  function dsHours(items, now) {
+  // Возраст — от момента сбора: цифры в сохранённом — снимок на тот час; работы младше 3 дней ещё набирали фавы
+  function dsHours(items) {
     const out = Array.from({ length: 24 }, () => [0, 0]);
-    items.forEach((x) => {
-      if (!x.p || now - x.p < 3 * DS_DAY) return;
-      const h = new Date(x.p).getHours();
-      out[h][0] += x.f; out[h][1]++;
-    });
+    items.forEach((x) => { const h = new Date(x.p).getHours(); out[h][0] += x.f; out[h][1]++; });
     return out;
   }
-  // лучшее окно: 3 часа подряд с самыми высокими средними фавами (в окне хотя бы 6 работ, начинается с часа, где выходило ≥2)
+  // лучшее окно: 3 часа подряд с самыми высокими средними фавами (в окне ≥6 работ, начинается с часа, где выходило ≥2)
   function dsBest(hours, width = 3, minN = 6) {
     let best = null;
     for (let h = 0; h < 24; h++) {
@@ -9262,11 +9392,10 @@
       if (n >= minN && (!best || f / n > best.avg)) best = { from: h, to: (h + width) % 24, avg: f / n, n, width };
     }
     if (!best) return null;
-    const total = hours.reduce((s, x) => s + x[1], 0), all = hours.reduce((s, x) => s + x[0], 0) / Math.max(1, total);
+    const total = dsSum(hours, (x) => x[1]), all = dsSum(hours, (x) => x[0]) / Math.max(1, total);
     best.lift = all ? best.avg / all : 0; best.total = total;
     return best;
   }
-  // ход аккаунта: средние фавы работ 3–17 дней назад против 17–60 дней назад
   function dsTrend(items, now) {
     const r = [], b = [];
     items.forEach((x) => {
@@ -9275,74 +9404,410 @@
       if (a >= 3 && a < 17) r.push(x.f); else if (a >= 17 && a < 60) b.push(x.f);
     });
     if (r.length < 4 || b.length < 4) return null;
-    const ra = r.reduce((s, v) => s + v, 0) / r.length, ba = b.reduce((s, v) => s + v, 0) / b.length;
-    return { r: ra, b: ba, ch: ba ? ra / ba : null, n: [r.length, b.length] };
+    const ra = dsSum(r, (v) => v) / r.length, ba = dsSum(b, (v) => v) / b.length;
+    return { r: ra, b: ba, ch: ba ? ra / ba : null };
+  }
+  // по дням (до 2 месяцев), по неделям (до года) или по месяцам
+  function dsSeries(items, sales, r, d) {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    const f0 = new Date(r.all ? dsOldest(d.items, d.at) : r.from); f0.setHours(0, 0, 0, 0);
+    const to = r.all ? today.getTime() + DS_DAY : Math.min(r.to, today.getTime() + DS_DAY);
+    const days = Math.max(1, Math.round((to - f0) / DS_DAY)), unit = days <= 62 ? 'd' : days <= 430 ? 'w' : 'm';
+    let t = new Date(f0);
+    if (unit === 'w') t = new Date(t.getFullYear(), t.getMonth(), t.getDate() - (t.getDay() + 6) % 7);
+    if (unit === 'm') t = new Date(t.getFullYear(), t.getMonth(), 1);
+    const B = [];
+    while (t.getTime() < to && B.length < 400) {
+      const nx = unit === 'd' ? new Date(t.getFullYear(), t.getMonth(), t.getDate() + 1) : unit === 'w' ? new Date(t.getFullYear(), t.getMonth(), t.getDate() + 7) : new Date(t.getFullYear(), t.getMonth() + 1, 1);
+      B.push({ t0: t.getTime(), t1: nx.getTime(), n: 0, f: 0, v: 0, s: 0, sn: 0 });
+      t = nx;
+    }
+    const at = (ts) => {
+      if (!B.length || ts < B[0].t0 || ts >= B[B.length - 1].t1) return -1;
+      let lo = 0, hi = B.length - 1;
+      while (lo < hi) { const m = (lo + hi + 1) >> 1; if (B[m].t0 <= ts) lo = m; else hi = m - 1; }
+      return lo;
+    };
+    items.forEach((x) => { const i = at(x.p); if (i >= 0) { B[i].n++; B[i].f += x.f; B[i].v += x.v; } });
+    sales.forEach((x) => { const i = at(x.ts); if (i >= 0) { B[i].s += x.$ || 0; B[i].sn++; } });
+    return { unit, B, ripe: d.at - 3 * DS_DAY };
+  }
+  function dsBLab(b, unit) {
+    const a = new Date(b.t0), e = new Date(b.t1 - DS_DAY);
+    if (unit === 'm') return DS_MON_NOM[a.getMonth()] + ' ' + a.getFullYear();
+    if (unit === 'w') return a.getMonth() === e.getMonth() ? a.getDate() + '–' + e.getDate() + ' ' + dsMon3(e) : a.getDate() + ' ' + dsMon3(a) + ' – ' + e.getDate() + ' ' + dsMon3(e);
+    return a.getDate() + ' ' + dsMon3(a);
+  }
+  // темы — по словам из названий: слово хотя бы в нескольких работах → средние фавы (или деньги) этих работ
+  function dsWords(list, val, minN) {
+    const words = new Map();
+    list.forEach((x) => new Set(String(x.t || '').toLowerCase().match(/[a-z]{3,}/g) || []).forEach((w) => {
+      if (DS_STOP.has(w)) return;
+      if (!words.has(w)) words.set(w, []);
+      words.get(w).push(val(x));
+    }));
+    return [...words].filter(([, v]) => v.length >= minN).map(([w, v]) => ({ w, f: dsSum(v, (y) => y) / v.length, s: dsSum(v, (y) => y), n: v.length }));
+  }
+  function dsCalc(d, S, r) {
+    const at = d.at, ripe = at - 3 * DS_DAY, inR = (t) => t >= r.from && t < r.to;
+    const items = r.all ? d.items.slice() : d.items.filter((x) => x.p && inR(x.p));
+    const settled = items.filter((x) => !x.p || x.p <= ripe), base = settled.length ? settled : items, nb = base.length || 1;
+    const k = { r, at, count: items.length, fresh: items.length - settled.length, base: base.length,
+      avgF: dsSum(base, (x) => x.f) / nb, avgV: dsSum(base, (x) => x.v) / nb, sumF: dsSum(items, (x) => x.f), sumV: dsSum(items, (x) => x.v) };
+    const th = dsWords(base, (x) => x.f, base.length >= 60 ? 4 : base.length >= 25 ? 3 : 2).sort((a, b) => b.f - a.f || b.n - a.n);
+    k.weak = th.length >= 8 ? th.filter((t) => t.f < k.avgF * 0.8).slice(-6).reverse() : [];
+    k.themes = th.filter((t) => !k.weak.includes(t)).slice(0, 14);
+    k.top = items.slice().sort((a, b) => b.f - a.f || b.v - a.v).slice(0, 8);
+    const mY = base.filter((x) => x.m), mN = base.filter((x) => !x.m);
+    k.mat = mY.length >= 5 && mN.length >= 5 ? { y: dsSum(mY, (x) => x.f) / mY.length, n: dsSum(mN, (x) => x.f) / mN.length } : null;
+    // хватает ли собранного на период
+    const old = dsOldest(d.items, at);
+    k.gapFrom = !r.all && !d.full && r.from < old ? old : 0;
+    k.cutAll = r.all && !d.full && d.total > d.items.length ? d.items.length : 0;
+    const sl = S ? S.items.filter((x) => r.all || inR(x.ts)) : [], sales = sl.filter((x) => x.k === 's'), gifts = sl.filter((x) => x.k === 'g');
+    k.sales = { has: !!S, n: sales.length, sum: dsSum(sales, (x) => x.$ || 0), list: sales, gn: gifts.length, pts: dsSum(gifts, (x) => x.pts || 0), gifts,
+      gap: S && !S.end && (r.all || r.from < S.cov) ? S.cov : 0 };
+    // прошлый период такой же длины
+    k.prev = null; k.prevSales = null;
+    if (!r.all) {
+      const pf = r.from - (r.to - r.from), pi = d.items.filter((x) => x.p && x.p >= pf && x.p < r.from);
+      if ((d.full || old <= pf) && pi.length) {
+        const ps = pi.filter((x) => x.p <= ripe), pb = ps.length ? ps : pi;
+        k.prev = { count: pi.length, avgF: dsSum(pb, (x) => x.f) / pb.length, avgV: dsSum(pb, (x) => x.v) / pb.length };
+      }
+      if (S && (S.end || S.cov <= pf)) { const ps = S.items.filter((x) => x.k === 's' && x.ts >= pf && x.ts < r.from); k.prevSales = { n: ps.length, sum: dsSum(ps, (x) => x.$ || 0) }; }
+      k.prevDays = r.days;
+    }
+    k.series = dsSeries(items, sales, r, d);
+    // часы и дни недели — по «отстоявшимся» работам периода; если их мало (меньше 60 — время выходит случайным) — по всем собранным
+    let hb = items.filter((x) => x.p && x.p <= ripe);
+    k.hours = dsHours(hb); k.best = dsBest(k.hours); k.hAll = false;
+    if ((!k.best || hb.length < 60) && !r.all) {
+      const all = d.items.filter((x) => x.p && x.p <= ripe), h2 = dsHours(all), b2 = dsBest(h2);
+      if (b2) { hb = all; k.hours = h2; k.best = b2; k.hAll = true; }
+    }
+    k.wd = Array.from({ length: 7 }, () => [0, 0]);
+    hb.forEach((x) => { const w = (new Date(x.p).getDay() + 6) % 7; k.wd[w][0] += x.f; k.wd[w][1]++; });
+    k.trend = r.all ? dsTrend(d.items, at) : null;
+    return k;
+  }
+  function dsInsights(k) {
+    const out = [], pc = (x) => Math.round(Math.abs(x) * 100) + '%';
+    const times = (x) => { const r = x >= 10 ? Math.round(x) : Math.round(x * 10) / 10; return String(r).replace('.', ',') + ' ' + (r % 1 ? 'раза' : dsPl(r, 'раз', 'раза', 'раз')); };
+    if (k.prev && k.prev.avgF) {
+      const ch = k.avgF / k.prev.avgF - 1;
+      if (Math.abs(ch) >= 0.08) out.push([ch > 0 ? '📈' : '📉', '<b>' + (ch > 0 ? 'Фавы растут' : 'Фавы проседают') + '</b>: ' + dsN(k.avgF) + ' на работу против ' + dsN(k.prev.avgF)
+        + ' за прошлые ' + k.prevDays + ' ' + dsPl(k.prevDays, 'день', 'дня', 'дней') + ' (' + (ch > 0 ? '+' : '−') + pc(ch) + ')']);
+      else out.push(['➖', '<b>Ровно</b>: ' + dsN(k.avgF) + ' фав на работу — почти как за прошлые ' + k.prevDays + ' ' + dsPl(k.prevDays, 'день', 'дня', 'дней')]);
+    } else if (k.trend && k.trend.ch) {
+      const ch = k.trend.ch - 1;
+      out.push([ch >= 0.15 ? '📈' : ch <= -0.3 ? '📉' : '➖', '<b>' + (ch >= 0.15 ? 'Растёт' : ch <= -0.3 ? 'Проседает' : 'Ровно') + '</b>: работы последних двух недель — '
+        + dsN(k.trend.r) + ' фав, до этого ' + dsN(k.trend.b) + (Math.abs(ch) >= 0.03 ? ' (' + (ch > 0 ? '+' : '−') + pc(ch) + ')' : '')]);
+    }
+    const t0 = k.themes[0];
+    if (t0 && k.avgF > 0 && t0.f > k.avgF * 1.2) out.push(['🔥', 'Лучше всего заходит <b>«' + dsE(t0.w) + '»</b> — ' + dsN(t0.f) + ' фав в среднем, в ' + times(t0.f / k.avgF) + ' больше обычного']);
+    if (k.best && k.best.lift > 1.1) out.push(['⏰', 'Выкладывайте в <b>' + fmt12(k.best.from, 0) + '–' + fmt12(k.best.to, 0) + '</b> — там на ' + Math.round((k.best.lift - 1) * 100) + '% больше фав']);
+    const wd = k.wd.map(([s, n], i) => ({ i, n, a: n ? s / n : 0 })).filter((x) => x.n >= 3);
+    if (wd.length >= 4) {
+      const all = dsSum(wd, (x) => x.a * x.n) / dsSum(wd, (x) => x.n), b = wd.reduce((m, x) => (x.a > m.a ? x : m), wd[0]);
+      if (all && b.a > all * 1.15) out.push(['📅', 'Лучший день — <b>' + DS_WDL[b.i] + '</b>: на ' + Math.round((b.a / all - 1) * 100) + '% больше фав, чем в среднем']);
+    }
+    if (k.mat) {
+      const ch = k.mat.y / (k.mat.n || 1) - 1;
+      if (Math.abs(ch) >= 0.15) out.push(['🔞', 'Работы с Mature заходят <b>' + (ch > 0 ? 'лучше' : 'хуже') + ' на ' + pc(ch) + '</b>: ' + dsN(k.mat.y) + ' фав против ' + dsN(k.mat.n)]);
+    }
+    if (k.sales.n) {
+      const per = k.count ? Math.max(1, Math.round(k.count / k.sales.n)) : 0;
+      out.push(['💵', 'Продажи: <b>' + k.sales.n + ' ' + dsPl(k.sales.n, 'продажа', 'продажи', 'продаж') + ' на ' + dsMoney(k.sales.sum) + '</b>' + (per ? ' — 1 на ' + per + ' ' + dsPl(per, 'работу', 'работы', 'работ') : '')]);
+    }
+    if (k.sales.pts) out.push(['🎁', 'Подарили <b>' + k.sales.pts + ' Points</b> — ' + k.sales.gn + ' ' + dsPl(k.sales.gn, 'подарок', 'подарка', 'подарков')]);
+    const w0 = k.weak[0];
+    if (w0) out.push(['🧊', 'Слабее всего — <b>«' + dsE(w0.w) + '»</b>: ' + dsN(w0.f) + ' фав в среднем']);
+    if (k.top[0]) out.push(['🏆', 'Лучшая работа — <b>«' + dsE(k.top[0].t || 'Без названия') + '»</b>: ' + dsN(k.top[0].f) + ' фав и ' + dsN(k.top[0].v) + ' просмотров']);
+    if (k.fresh && k.fresh < k.count) out.push(['🌱', k.fresh + ' ' + dsPl(k.fresh, 'свежая работа', 'свежие работы', 'свежих работ') + ' младше 3 дней ещё набирают фавы — в средних они не считаются']);
+    return out;
   }
 
   // ---------- окно ----------
   const DS_CSS = `
-  .panel.ds{right:16px;top:84px}
-  .ds-top{display:flex;align-items:center;gap:10px;margin:2px 2px 10px}
-  .ds-h{flex:1;min-width:0}
-  .ds-h b{display:block;font-size:15px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-  .ds-h small{display:block;margin-top:2px;font-size:11.5px;line-height:1.35;color:var(--sub)}
-  .ds .pbtn.main{flex:none;display:inline-flex;align-items:center;gap:6px;padding:7px 13px 7px 11px;font-size:12px;background:var(--grad);color:#fff;box-shadow:0 4px 12px -4px rgba(var(--amrgb),.6)}
-  .ds .pbtn.main.busy .ti{animation:spin 1s linear infinite}
-  .ds .ti{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
-  .ds .ministats{margin-bottom:8px}
-  .ds .ms .num{font-size:19px}
-  .ds-note{margin:0 2px 10px;font-size:11px;line-height:1.4;color:var(--sub)}
-  .ds-trend{margin:0 0 10px;padding:8px 11px;border-radius:12px;font-size:12px;line-height:1.4;background:var(--tile);animation:rise .45s var(--spring)}
-  .ds-trend[data-k=up]{background:rgba(48,209,88,.13);box-shadow:inset 0 0 0 1px rgba(48,209,88,.3)}
-  .ds-trend[data-k=down]{background:rgba(255,69,58,.12);box-shadow:inset 0 0 0 1px rgba(255,69,58,.3)}
-  .ds-best{margin-bottom:12px;padding:10px 12px 9px;border-radius:14px;background:var(--group);box-shadow:inset 0 0 0 .5px var(--line)}
-  .ds-bt{display:flex;align-items:center;gap:8px}
-  .ds-bt>div{flex:1;min-width:0;font-size:12.5px;line-height:1.35}
-  .ds-bt b{font-weight:700}
-  .ds-bt small{display:block;margin-top:1px;color:var(--sub);font-size:11px}
-  .ds-bt .pbtn{flex:none;padding:6px 11px;font-size:11.5px}
-  .ds-hours{display:flex;align-items:flex-end;gap:2px;height:52px;margin-top:10px}
-  .ds-hours i{flex:1;min-height:3px;border-radius:3px 3px 1px 1px;background:var(--track);transform-origin:bottom;animation:dsBar .6s var(--spring) backwards}
-  .ds-hours i[data-on]{background:var(--grad)}
-  .ds-hours i[data-z]{opacity:.35}
+  .panel.ds{right:16px;top:64px;width:568px;max-width:calc(100vw - 16px);max-height:min(900px,calc(100vh - 16px))}
+  .ds .ai-b{position:relative;padding:2px 14px 16px}
+  .ds svg{display:block}
+  .ds-ti{width:15px;height:15px;flex:none;fill:none;stroke:currentColor;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
+  @keyframes dsUp{from{opacity:0;transform:translateY(10px) scale(.98)}}
+  @keyframes dsFade{to{opacity:1}}
+  @keyframes dsDraw{to{stroke-dashoffset:0}}
   @keyframes dsBar{from{transform:scaleY(0)}}
-  .ds-ax{display:flex;justify-content:space-between;margin-top:4px;font-size:9.5px;color:var(--sub)}
-  .ds-chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px}
-  .ds-chips span{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:99px;background:var(--tile);font-size:12px;font-weight:550;animation:chipIn .4s var(--spring) backwards}
-  .ds-chips span b{font-size:10.5px;font-weight:700;color:var(--amber)}
-  .ds-chips.hot span{background:rgba(var(--a1rgb),.15);box-shadow:inset 0 0 0 1px rgba(var(--a1rgb),.3)}
-  .ds-chips.weak span{opacity:.78}
-  .ds-chips.weak span b{color:var(--sub)}
-  .ds-chips small{font-size:11.5px;color:var(--sub)}
-  .ds-list{display:flex;flex-direction:column;gap:2px;margin-bottom:10px}
-  .ds-list a{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 4px;border-radius:12px;color:inherit;text-decoration:none;font-size:12px;transition:background .25s;animation:rise .45s var(--spring) backwards}
+  @keyframes dsGrow{from{transform:scaleX(0)}}
+  @keyframes dsOrb{to{transform:translate(46px,34px) scale(1.18)}}
+  @keyframes dsShine{to{background-position:200% 0}}
+  /* ---- шапка с авророй ---- */
+  .ds-hero{position:relative;isolation:isolate;margin:0 0 12px;padding:14px 14px 13px;border-radius:26px;overflow:hidden;
+    background:linear-gradient(160deg,rgba(255,255,255,.1),rgba(255,255,255,.02) 55%),var(--group);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.18),inset 0 0 0 .5px var(--line),0 24px 48px -30px rgba(var(--a1rgb),.8),0 10px 22px -14px rgba(0,0,0,.55)}
+  .ds-hero::before,.ds-hero::after{content:"";position:absolute;z-index:-1;width:280px;height:280px;border-radius:50%;filter:blur(46px);opacity:.5;pointer-events:none;animation:dsOrb 15s ease-in-out infinite alternate}
+  .ds-hero::before{left:-100px;top:-150px;background:rgb(var(--a1rgb))}
+  .ds-hero::after{right:-120px;top:-110px;background:rgb(var(--a2rgb));animation-duration:19s;animation-direction:alternate-reverse}
+  .ds[data-theme=light] .ds-hero::before,.ds[data-theme=light] .ds-hero::after{opacity:.24}
+  .ds.calm .ds-hero::before,.ds.calm .ds-hero::after{animation:none}
+  .ds-who{display:flex;align-items:center;gap:11px}
+  .ds-av{flex:none;width:44px;height:44px;border-radius:15px;display:grid;place-items:center;font-size:19px;font-weight:800;color:#fff;background:var(--grad);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -6px 12px rgba(0,0,0,.18),0 8px 18px -6px rgba(var(--a1rgb),.8);transform:rotate(-4deg)}
+  .ds-h{flex:1;min-width:0}
+  .ds-h b{display:block;font-size:17px;font-weight:780;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ds-h small{display:block;margin-top:1px;font-size:11.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ds-go{flex:none;display:inline-flex;align-items:center;gap:7px;height:36px;padding:0 15px 0 13px;border-radius:99px;font-size:12.5px;font-weight:700;color:#fff;
+    background:var(--grad);background-size:160% 160%;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 8px 18px -8px rgba(var(--amrgb),.9);transition:transform .35s var(--spring),box-shadow .3s,background-position .8s var(--smooth)}
+  .ds-go:hover{transform:translateY(-1px);background-position:100% 0;box-shadow:inset 0 1px 0 rgba(255,255,255,.35),0 12px 24px -8px rgba(var(--amrgb),1)}
+  .ds-go:active{transform:scale(.95)}
+  .ds-go svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  .ds-go.busy svg{animation:spin 1s linear infinite}
+  .ds-pp{display:flex;flex-wrap:wrap;gap:5px;margin:12px 0 0}
+  .ds-pp button{display:inline-flex;align-items:center;gap:5px;height:27px;padding:0 11px;border-radius:99px;font-size:11.5px;font-weight:700;color:var(--sub);
+    background:rgba(255,255,255,.07);box-shadow:inset 0 0 0 .5px var(--line);transition:background .25s,color .25s,transform .3s var(--spring)}
+  .ds[data-theme=light] .ds-pp button:not([aria-pressed=true]){background:rgba(255,255,255,.6)}
+  .ds-pp button:hover{color:var(--text);background:var(--track)}
+  .ds-pp button[aria-pressed=true]{color:#fff;background:var(--grad);box-shadow:inset 0 1px 0 rgba(255,255,255,.3),0 6px 14px -7px rgba(var(--a1rgb),.95)}
+  .ds-pp svg{width:13px;height:13px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  .ds-kpis{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:12px}
+  @media (max-width:600px){.ds-kpis{grid-template-columns:repeat(2,1fr)}}
+  .ds-k{--kc:var(--a2rgb);position:relative;isolation:isolate;min-width:0;min-height:112px;padding:10px 10px 30px;border-radius:18px;overflow:hidden;
+    background:linear-gradient(165deg,rgba(var(--kc),.24),rgba(var(--kc),.05) 62%),var(--tile);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 .5px rgba(var(--kc),.38),0 14px 24px -16px rgba(var(--kc),.9),0 4px 10px -6px rgba(0,0,0,.45);
+    transform:perspective(700px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .55s var(--spring),box-shadow .4s;animation:dsUp .55s var(--spring) backwards}
+  .ds-k:hover{box-shadow:inset 0 1px 0 rgba(255,255,255,.26),inset 0 0 0 .5px rgba(var(--kc),.55),0 20px 30px -16px rgba(var(--kc),1),0 6px 14px -6px rgba(0,0,0,.5)}
+  .ds-k::after{content:"";position:absolute;inset:0;z-index:2;pointer-events:none;border-radius:inherit;
+    background:radial-gradient(120px 80px at var(--mx,30%) var(--my,0%),rgba(255,255,255,.16),transparent 70%);opacity:0;transition:opacity .3s}
+  .ds-k:hover::after{opacity:1}
+  .ds-k[data-c=f]{--kc:255,179,64}
+  .ds-k[data-c=v]{--kc:var(--a1rgb)}
+  .ds-k[data-c=s]{--kc:47,211,156}
+  .ds-ki{width:26px;height:26px;border-radius:9px;display:grid;place-items:center;color:#fff;
+    background:linear-gradient(160deg,rgba(var(--kc),1),rgba(var(--kc),.62));box-shadow:0 5px 12px -4px rgba(var(--kc),.95),inset 0 1px 0 rgba(255,255,255,.4)}
+  .ds-ki svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+  .ds-kv{display:block;margin-top:7px;font-size:22px;font-weight:780;letter-spacing:-.035em;line-height:1.08;white-space:nowrap}
+  .ds-kl{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;margin-top:2px;font-size:10.5px;line-height:1.25;color:var(--sub);overflow:hidden}
+  .ds-kd{position:absolute;top:9px;right:9px;padding:2px 6px;border-radius:99px;font-size:10px;font-weight:780;color:var(--sub);background:var(--tile)}
+  .ds-kd[data-s=up]{color:#2fd39c;background:rgba(47,211,156,.15)}
+  .ds-kd[data-s=down]{color:#ff6b6b;background:rgba(255,69,58,.15)}
+  .ds-spark{position:absolute;left:0;right:0;bottom:0;z-index:-1;width:100%;height:28px}
+  .ds-spark .s0{stop-color:rgb(var(--kc));stop-opacity:.34}
+  .ds-spark .s1{stop-color:rgb(var(--kc));stop-opacity:0}
+  .ds-spark .l{fill:none;stroke:rgba(var(--kc),.95);stroke-width:1.6;vector-effect:non-scaling-stroke;stroke-linejoin:round}
+  .ds .status{margin:0 0 12px}
+  /* ---- недособрано ---- */
+  .ds-cover{display:flex;align-items:center;gap:10px;margin:0 0 12px;padding:9px 10px 9px 12px;border-radius:16px;font-size:12px;line-height:1.35;
+    background:rgba(255,159,10,.12);box-shadow:inset 0 0 0 1px rgba(255,159,10,.32);animation:dsUp .45s var(--spring)}
+  .ds-cover>i{font-style:normal;font-size:16px}
+  .ds-cover>span{flex:1;min-width:0}
+  .ds-cover .pbtn{flex:none;padding:6px 12px;font-size:11.5px;background:rgba(255,159,10,.2)}
+  /* ---- вкладки ---- */
+  .ds-tabs.seg{margin:0 0 12px}
+  .ds-tabs button{font-size:12px;padding:7px 0}
+  /* ---- карточки разделов ---- */
+  .ds-card{position:relative;margin-bottom:12px;padding:12px 12px 11px;border-radius:20px;background:var(--group);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.1),inset 0 0 0 .5px var(--line),0 16px 30px -24px rgba(0,0,0,.8);animation:dsUp .5s var(--spring) backwards}
+  .ds-ct{display:flex;align-items:center;gap:8px;margin:0 0 10px;min-height:24px}
+  .ds-ct>b{flex:1;min-width:0;font-size:13.5px;font-weight:750;letter-spacing:-.01em}
+  .ds-ct>small{flex:none;font-size:11px;color:var(--sub)}
+  .ds-cap{margin:6px 2px 0;font-size:10.5px;line-height:1.4;color:var(--sub)}
+  .ds-mt{flex:none;display:flex;gap:2px;padding:2px;border-radius:10px;background:var(--seg)}
+  .ds-mt button{padding:3px 9px;border-radius:8px;font-size:11px;font-weight:650;color:var(--sub);transition:background .25s,color .25s}
+  .ds-mt button[aria-pressed=true]{background:var(--segthumb);color:var(--text);box-shadow:0 1px 3px rgba(0,0,0,.18)}
+  .ds-empty{padding:22px 16px;border-radius:20px;text-align:center;font-size:12.5px;line-height:1.5;color:var(--sub);background:var(--group);box-shadow:inset 0 0 0 .5px var(--line);animation:dsUp .5s var(--spring)}
+  .ds-empty b{display:block;margin:10px 0 4px;font-size:15px;color:var(--text)}
+  .ds-empty .big{width:64px;height:64px;margin:0 auto;border-radius:22px;display:grid;place-items:center;font-size:30px;background:var(--grad);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.4),inset 0 -8px 16px rgba(0,0,0,.2),0 16px 30px -12px rgba(var(--a1rgb),.9);transform:rotate(-6deg)}
+  .ds-feat{display:grid;grid-template-columns:repeat(2,1fr);gap:6px;margin-top:14px;text-align:left}
+  .ds-feat span{padding:8px 10px;border-radius:12px;background:var(--tile);font-size:11.5px;color:var(--text)}
+  /* ---- график ---- */
+  .ds-ch{position:relative;touch-action:pan-y}
+  .ds-ch svg{width:100%;height:auto;overflow:visible}
+  .ds-ch .g{stroke:var(--line);stroke-width:1}
+  .ds-ch .yl,.ds-ch .xl,.ds-ch .fl{fill:var(--sub);font-size:10px;font-variant-numeric:tabular-nums}
+  .ds-ch .pk{fill:var(--text);font-size:10.5px;font-weight:700}
+  .ds-ch .a0{stop-color:var(--a1);stop-opacity:.38}
+  .ds-ch .a1{stop-color:var(--a2);stop-opacity:0}
+  .ds-ch .ar{opacity:0;animation:dsFade .9s .45s forwards}
+  .ds-ch .ln{fill:none;stroke:var(--a1);stroke-width:2;stroke-linejoin:round;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:1;animation:dsDraw 1.2s var(--smooth) .1s forwards}
+  .ds-ch .fr{fill:var(--tile)}
+  .ds-ch .x{stroke:var(--sub);stroke-width:1;opacity:0;transition:opacity .15s}
+  .ds-ch .dot{fill:var(--a1);stroke:var(--group);stroke-width:2;opacity:0;transition:opacity .15s}
+  .ds-ch .pd{fill:var(--a1);stroke:var(--group);stroke-width:2}
+  .ds.calm .ds-ch .ln,.ds.calm .ds-ch .ar{animation:none;stroke-dashoffset:0;opacity:1}
+  /* ---- столбики ---- */
+  .ds-bars{display:flex;align-items:flex-end;gap:2px;height:100px}
+  .ds-bars i{position:relative;flex:1;height:100%;cursor:default}
+  .ds-bars i::before{content:"";position:absolute;left:max(0px,calc(50% - 15px));right:max(0px,calc(50% - 15px));bottom:0;height:var(--h);min-height:3px;border-radius:4px 4px 1px 1px;background:var(--track);
+    transform-origin:bottom;animation:dsBar .7s var(--spring) backwards;animation-delay:var(--d,0ms);transition:filter .2s}
+  .ds-bars i[data-on]::before{background:linear-gradient(180deg,var(--a1l),var(--a1));box-shadow:0 6px 14px -6px rgba(var(--a1rgb),.9)}
+  .ds-bars i[data-z]::before{opacity:.35}
+  .ds-bars i:hover::before{filter:brightness(1.3)}
+  .ds-bars.money i::before{background:linear-gradient(180deg,#6be8bd,#2fd39c)}
+  .ds-bars.money i[data-z]::before{background:var(--track)}
+  .ds-ax{display:flex;justify-content:space-between;margin-top:5px;font-size:10px;color:var(--sub);font-variant-numeric:tabular-nums}
+  .ds-ax7{display:grid;grid-template-columns:repeat(7,1fr);margin-top:5px;font-size:10.5px;font-weight:650;color:var(--sub);text-align:center}
+  .ds-ax7 span[data-on]{color:var(--text)}
+  /* ---- лучшее время ---- */
+  .ds-bestc{display:flex;align-items:center;gap:12px;padding:14px;overflow:hidden;isolation:isolate;
+    background:radial-gradient(160px 120px at 0% 0%,rgba(var(--a1rgb),.28),transparent 70%),radial-gradient(180px 120px at 100% 100%,rgba(var(--a2rgb),.25),transparent 70%),var(--group);
+    transform:perspective(800px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .55s var(--spring)}
+  .ds-bw{flex:1;min-width:0}
+  .ds-bw small{display:block;font-size:10.5px;font-weight:750;letter-spacing:.06em;text-transform:uppercase;color:var(--sub)}
+  .ds-bw b{display:block;margin:3px 0 2px;font-size:28px;font-weight:820;letter-spacing:-.04em;line-height:1.05;
+    background:linear-gradient(100deg,var(--a1l),var(--a1) 40%,var(--a2) 80%,var(--a1l));background-size:200% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:dsShine 6s linear infinite}
+  .ds.calm .ds-bw b{animation:none}
+  .ds-bw span{display:block;font-size:11.5px;color:var(--sub)}
+  /* ---- темы ---- */
+  .ds-tbs{display:grid;gap:7px}
+  .ds-tb{display:grid;grid-template-columns:96px 1fr 52px 30px;align-items:center;gap:8px;font-size:12px;animation:dsUp .45s var(--spring) backwards}
+  .ds-tb .w{font-weight:650;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ds-tb .tr{position:relative;height:8px;border-radius:99px;background:var(--tile)}
+  .ds-tb .tr i{display:block;height:100%;width:var(--w);border-radius:99px;background:var(--grad);box-shadow:0 3px 8px -3px rgba(var(--a1rgb),.8);transform-origin:left;animation:dsGrow .85s var(--spring) backwards;animation-delay:var(--d,0ms)}
+  .ds-tb .tr em{position:absolute;top:-3px;bottom:-3px;left:var(--avg);width:2px;margin-left:-1px;border-radius:1px;background:var(--text);opacity:.55}
+  .ds-tb.weak .tr i{background:var(--track);box-shadow:none}
+  .ds-tb.money .tr i{background:linear-gradient(90deg,#2fd39c,#6be8bd);box-shadow:0 3px 8px -3px rgba(47,211,156,.8)}
+  .ds-tb b{font-size:11.5px;font-weight:750;text-align:right;font-variant-numeric:tabular-nums}
+  .ds-tb small{font-size:10.5px;color:var(--sub);text-align:right;font-variant-numeric:tabular-nums}
+  .ds-leg{display:flex;align-items:center;gap:6px;margin:10px 2px 0;font-size:10.5px;color:var(--sub)}
+  .ds-leg em{width:2px;height:10px;border-radius:1px;background:var(--text);opacity:.55}
+  /* ---- пьедестал ---- */
+  .ds-pod{display:grid;grid-template-columns:1fr 1.18fr 1fr;align-items:end;gap:10px;margin:2px 0 10px}
+  .ds-pc{--mc:192,200,214;position:relative;display:flex;flex-direction:column;align-items:center;gap:6px;min-width:0;padding:10px 9px 9px;border-radius:20px;color:inherit;text-decoration:none;text-align:center;
+    background:linear-gradient(172deg,rgba(var(--mc),.26),rgba(var(--mc),.05) 72%),var(--tile);
+    box-shadow:inset 0 1px 0 rgba(255,255,255,.22),inset 0 0 0 .5px rgba(var(--mc),.45),0 18px 28px -18px rgba(var(--mc),.95),0 4px 10px -6px rgba(0,0,0,.5);
+    transform:perspective(700px) rotateX(var(--rx,0deg)) rotateY(var(--ry,0deg));transition:transform .55s var(--spring);animation:dsUp .7s var(--spring) backwards}
+  .ds-pc[data-r="1"]{--mc:255,196,61;padding-top:14px;animation-delay:.12s}
+  .ds-pc[data-r="3"]{--mc:222,142,86;animation-delay:.06s}
+  .ds-pc .im{position:relative;width:100%;max-width:112px;aspect-ratio:1}
+  .ds-pc[data-r="1"] .im{max-width:136px}
+  .ds-pc .im>img,.ds-pc .im>.ph{width:100%;height:100%;object-fit:cover;border-radius:15px;box-shadow:0 12px 22px -12px rgba(0,0,0,.85),0 0 0 .5px rgba(255,255,255,.12)}
+  .ds-pc .md{position:absolute;right:-7px;bottom:-7px;width:28px;height:28px;border-radius:50%;display:grid;place-items:center;font-style:normal;font-size:13px;font-weight:850;color:rgba(40,28,0,.85);
+    background:radial-gradient(circle at 32% 28%,rgba(255,255,255,.75),transparent 42%),linear-gradient(160deg,rgb(var(--mc)),rgba(var(--mc),.72));
+    box-shadow:0 5px 12px -3px rgba(var(--mc),1),inset 0 -2px 4px rgba(0,0,0,.18)}
+  .ds-pc .t{width:100%;font-size:11.5px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ds-pc .s{font-size:10.5px;color:var(--sub);white-space:nowrap}
+  .ds-pc .s i{font-style:normal;color:var(--amber)}
+  .ph{display:grid;place-items:center;font-weight:800;font-size:20px;color:rgba(255,255,255,.92);
+    background:linear-gradient(150deg,hsl(var(--h,300) 72% 58%),hsl(calc(var(--h,300) + 50) 70% 38%))}
+  .ds-list{display:flex;flex-direction:column;gap:2px}
+  .ds-list a{display:flex;align-items:center;gap:9px;padding:5px 8px 5px 5px;border-radius:13px;color:inherit;text-decoration:none;font-size:12px;transition:background .25s;animation:dsUp .45s var(--spring) backwards}
   .ds-list a:hover{background:var(--tile)}
-  .ds-list i{flex:none;width:15px;font-style:normal;font-size:11px;font-weight:700;color:var(--sub);text-align:center}
-  .ds-list img,.ds-list .ph{flex:none;width:34px;height:34px;border-radius:8px;object-fit:cover;background:var(--tile)}
-  .ds-list span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550}
+  .ds-list a>i{flex:none;width:16px;font-style:normal;font-size:11px;font-weight:750;color:var(--sub);text-align:center}
+  .ds-list img,.ds-list .ph{flex:none;width:36px;height:36px;border-radius:10px;object-fit:cover;font-size:14px}
+  .ds-list span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
   .ds-list small{flex:none;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums}
-  .ds-list small.f{color:var(--amber);font-weight:650}
-  .ds-empty{margin:2px 0 12px;padding:12px 13px;border-radius:14px;background:var(--tile);font-size:12px;line-height:1.45;color:var(--sub)}
-  .ds-empty b{color:var(--text)}`;
+  .ds-list small.f{color:var(--text);font-weight:700}
+  .ds-list small.f::before{content:"★ ";color:var(--amber)}
+  .ds-list small.m{color:#2fd39c;font-weight:750}
+  /* ---- выводы ---- */
+  .ds-ins{display:grid;gap:6px}
+  .ds-in{display:flex;align-items:flex-start;gap:10px;padding:9px 11px 9px 9px;border-radius:14px;background:var(--tile);font-size:12px;line-height:1.42;animation:dsUp .5s var(--spring) backwards}
+  .ds-in>i{flex:none;width:28px;height:28px;border-radius:10px;display:grid;place-items:center;font-style:normal;font-size:15px;
+    background:linear-gradient(160deg,rgba(var(--a1rgb),.22),rgba(var(--a2rgb),.12));box-shadow:inset 0 1px 0 rgba(255,255,255,.15)}
+  .ds-in>span{padding-top:4px}
+  .ds-in b{font-weight:750}
+  /* ---- продажи ---- */
+  .ds-kpis.sm{margin:0 0 12px}
+  .ds-kpis.sm .ds-k{min-height:84px;padding-bottom:10px}
+  .ds-kpis.sm .ds-kv{font-size:19px}
+  .ds-buy{display:flex;flex-wrap:wrap;gap:6px}
+  .ds-buy a{display:inline-flex;align-items:center;gap:7px;padding:4px 11px 4px 4px;border-radius:99px;background:var(--tile);color:inherit;text-decoration:none;font-size:12px;font-weight:650;
+    transition:background .25s,transform .3s var(--spring);animation:dsUp .45s var(--spring) backwards}
+  .ds-buy a:hover{background:var(--track);transform:translateY(-1px)}
+  .ds-buy .av{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;color:#fff;
+    background:linear-gradient(150deg,hsl(var(--h) 80% 62%),hsl(calc(var(--h) + 45) 72% 45%));box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+  .ds-buy small{font-size:10.5px;color:var(--sub);font-weight:600}
+  .ds-buy small b{color:#2fd39c}
+  /* ---- подсказка при наведении ---- */
+  .ds-tip{position:absolute;left:0;top:0;z-index:9;max-width:260px;padding:7px 10px;border-radius:12px;pointer-events:none;font-size:11.5px;line-height:1.38;color:var(--text);
+    background:var(--pop);box-shadow:0 10px 28px rgba(0,0,0,.38),0 0 0 .5px var(--line);opacity:0;transform:translateY(4px);transition:opacity .14s,transform .22s var(--spring)}
+  .ds-tip.on{opacity:1;transform:none}
+  .ds-tip b,.ds-tip span{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ds-tip b{font-weight:750}
+  .ds-tip span{color:var(--sub)}
+  /* ---- календарь «Свой период» ---- */
+  .ds-pop{position:absolute;z-index:8;width:300px;padding:10px;border-radius:22px;background:var(--pop);box-shadow:0 22px 56px rgba(0,0,0,.5),0 0 0 .5px var(--line);
+    opacity:0;transform:translateY(-6px) scale(.97);transform-origin:top center;transition:opacity .2s,transform .38s var(--spring)}
+  .ds-pop.on{opacity:1;transform:none}
+  .dc-ends{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:6px;margin-bottom:10px}
+  .dc-end{text-align:left;padding:7px 10px;border-radius:13px;background:var(--tile);transition:box-shadow .25s,background .25s}
+  .dc-end small{display:block;font-size:9.5px;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:var(--sub)}
+  .dc-end b{display:block;margin-top:1px;font-size:12.5px;font-weight:750;white-space:nowrap}
+  .dc-end.on{background:rgba(var(--a1rgb),.14);box-shadow:inset 0 0 0 1.5px var(--a1)}
+  .dc-arr{color:var(--sub)}
+  .dc-h{display:flex;align-items:center;justify-content:space-between;margin-bottom:6px}
+  .dc-t{display:inline-flex;align-items:center;gap:4px;padding:4px 10px;border-radius:99px;font-size:13px;font-weight:780;cursor:pointer}
+  .dc-t:hover{background:var(--tile)}
+  .dc-nav{width:28px;height:28px;border-radius:50%;display:grid;place-items:center;background:var(--tile)}
+  .dc-nav:hover:not(:disabled){background:var(--track)}
+  .dc-nav:disabled{opacity:.3;cursor:default}
+  .dc-nav svg,.dc-t svg{width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2.2;stroke-linecap:round;stroke-linejoin:round}
+  .dc-t svg{opacity:.55}
+  .dc-w,.dc-g{display:grid;grid-template-columns:repeat(7,1fr)}
+  .dc-w span{text-align:center;font-size:10px;font-weight:800;color:var(--sub);padding:2px 0 4px}
+  .dc-w span:nth-child(n+6){color:var(--a1l)}
+  .dc-d{position:relative;height:34px;display:grid;place-items:center;font-size:12px;font-weight:650}
+  .dc-d>.n{position:relative;z-index:1;width:30px;height:30px;display:grid;place-items:center;border-radius:50%;transition:background .2s}
+  .dc-d:hover:not(:disabled)>.n{background:var(--track)}
+  .dc-d:disabled{opacity:.3;cursor:default}
+  .dc-d.out{visibility:hidden}
+  .dc-d.in::before{content:"";position:absolute;inset:3px 0;background:rgba(var(--a1rgb),.18)}
+  .dc-d.s::before{content:"";position:absolute;inset:3px 0 3px 50%;background:rgba(var(--a1rgb),.18)}
+  .dc-d.e::before{content:"";position:absolute;inset:3px 50% 3px 0;background:rgba(var(--a1rgb),.18)}
+  .dc-d.s.e::before,.dc-g>:nth-child(7n).s::before,.dc-g>:nth-child(7n+1).e::before{display:none}
+  .dc-g>:nth-child(7n+1).in::before{left:2px;border-radius:99px 0 0 99px}
+  .dc-g>:nth-child(7n).in::before{right:2px;border-radius:0 99px 99px 0}
+  .dc-d.s>.n,.dc-d.e>.n{background:var(--grad)!important;color:#fff;box-shadow:0 4px 12px -4px rgba(var(--a1rgb),.85),inset 0 1px 0 rgba(255,255,255,.35)}
+  .dc-d.today>.n{box-shadow:inset 0 0 0 1.5px var(--a1)}
+  .dc-d .dots{position:absolute;bottom:3px;left:0;right:0;z-index:2;display:flex;justify-content:center;gap:2px;pointer-events:none}
+  .dc-d .dots i{width:4px;height:4px;border-radius:50%;background:#a68bff}
+  .dc-d .dots i.m{background:#2fd39c}
+  .dc-d.s .dots i,.dc-d.e .dots i{background:#fff!important;opacity:.85}
+  .dc-leg{display:flex;align-items:center;gap:10px;min-height:26px;margin-top:6px;font-size:10.5px;font-weight:650;color:var(--sub);white-space:nowrap}
+  .dc-leg i{display:inline-block;width:6px;height:6px;border-radius:50%;margin-right:4px;vertical-align:1px;background:#a68bff}
+  .dc-leg i.m{background:#2fd39c}
+  .dc-all{margin-left:auto;padding:4px 10px;border-radius:99px;background:var(--tile);font-size:10.5px;font-weight:750;color:var(--text)}
+  .dc-all:hover{background:var(--track)}
+  .dc-m{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:2px 0}
+  .dc-m button{height:58px;min-width:0;border-radius:14px;background:var(--tile);display:grid;align-content:center;justify-items:center;gap:2px;transition:background .2s,transform .2s}
+  .dc-m button b{font-size:13px;font-weight:800}
+  .dc-m button small{font-size:10px;font-weight:700;color:var(--sub);white-space:nowrap}
+  .dc-m button small.m{color:#2fd39c}
+  .dc-m button:hover:not(:disabled){background:var(--track);transform:translateY(-1px)}
+  .dc-m button.in{background:rgba(var(--a1rgb),.18);box-shadow:inset 0 0 0 1px rgba(var(--a1rgb),.45)}
+  .dc-m button.cur{box-shadow:inset 0 0 0 1.5px var(--a1)}
+  .dc-m button:disabled{opacity:.3;cursor:default}
+  .dc-g.sl,.dc-m.sl{animation:dcIn .32s ease-out both;--dx:-16px}
+  .dc-g.sr,.dc-m.sr{animation:dcIn .32s ease-out both;--dx:16px}
+  .dc-m.zm{animation:dcZoom .28s ease-out both}
+  @keyframes dcIn{from{opacity:0;transform:translateX(var(--dx))}}
+  @keyframes dcZoom{from{opacity:0;transform:scale(.96)}}
+  @media (prefers-reduced-motion:reduce){.ds *{animation-duration:.01ms!important;animation-delay:0ms!important}}`;
 
   const DS_HTML = `
   <div class="panel ai ds" id="dsCard" data-theme="dark" hidden role="dialog" aria-label="EmoStudio — статистика">
     <header id="dsHead">
       <div class="brand"><span class="logo">${EYE_SVG}</span>
-        <span class="tt"><span class="title">Emo<i>Studio</i></span><span class="mode" id="dsSub" title="Что заходит у ваших работ — только читаю галерею">Статистика</span></span></div>
+        <span class="tt"><span class="title">Emo<i>Studio</i></span><span class="mode" id="dsSub" title="Что заходит и что продаётся — только читаю галерею и уведомления">Статистика</span></span></div>
       <span class="spacer"></span>
       <button class="hbtn hmin" id="dsMin" aria-label="Свернуть" title="Свернуть в капсулу"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
       <button class="hbtn" id="dsClose" aria-label="Закрыть" title="Закрыть (Esc)"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
     </header>
-    <div class="ai-b">
-      <div class="ds-top"><div class="ds-h"><b id="dsTitle">Что заходит</b><small id="dsInfo"></small></div>
-        <button class="pbtn main" id="dsGo"><svg class="ti" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg><span id="dsGoT">Собрать</span></button></div>
-      <div class="ai-chips" id="dsPer">
-        <button class="ch" data-v="all">Все</button><button class="ch" data-v="7">7 дней</button><button class="ch" data-v="30">30 дней</button><button class="ch" data-v="90">90 дней</button>
-      </div>
-      <div id="dsBody"></div>
+    <div class="ai-b" id="dsScroll">
+      <section class="ds-hero">
+        <div class="ds-who"><b class="ds-av" id="dsAv">?</b><div class="ds-h"><b id="dsTitle">Что заходит</b><small id="dsInfo"></small></div>
+          <button class="ds-go" id="dsGo">${DS_I.ref}<span id="dsGoT">Собрать</span></button></div>
+        <div class="ds-pp" id="dsPer"></div>
+        <div class="ds-kpis" id="dsKpis"></div>
+      </section>
       <div class="status cst" id="dsStBox" data-k="idle" hidden><i class="dot" data-s="idle"></i><div class="st"><p id="dsSt"></p></div><i class="bar"></i></div>
+      <div id="dsCover"></div>
+      <nav class="seg ds-tabs" id="dsTabs" style="--n:4" role="tablist" aria-label="Раздел статистики"><i id="dsTabThumb"></i><button role="tab" data-t="ov">✨ Обзор</button><button role="tab" data-t="time">⏰ Время</button><button role="tab" data-t="th">🔥 Темы</button><button role="tab" data-t="sale">💵 Продажи</button></nav>
+      <div id="dsBody"></div>
     </div>
+    <div class="ds-pop" id="dsPop" hidden><div class="dc-ends"><button class="dc-end" data-end="from"><small>С</small><b></b></button><span class="dc-arr">→</span><button class="dc-end" data-end="to"><small>По</small><b></b></button></div><div class="dc-cal"></div></div>
+    <div class="ds-tip" id="dsTip"></div>
   </div>`;
 
   let dsCard = null;
@@ -9353,138 +9818,436 @@
     b.classList.toggle('prog', f != null);
     b.style.setProperty('--prog', f == null ? 0 : Math.max(0, Math.min(1, f)));
   }
-  // статистика того, кто сейчас вошёл в DA
-  const dsMine = () => dsLoad(aiMe());
-  function dsHoursHtml(hours, best) {
-    const avg = hours.map((x) => (x[1] ? x[0] / x[1] : 0)), max = Math.max(...avg) || 1;
-    const inBest = (h) => best && [...Array(best.width).keys()].some((k) => (best.from + k) % 24 === h);
-    const bars = hours.map((x, h) => '<i style="height:' + (x[1] ? Math.max(8, Math.round(avg[h] / max * 100)) : 6) + '%;animation-delay:' + (h * 18) + 'ms"'
-      + (inBest(h) ? ' data-on' : '') + (x[1] ? '' : ' data-z') + ' title="' + dsE(fmt12(h, 0) + ': ' + (x[1] ? x[1] + ' ' + dsPl(x[1], 'работа', 'работы', 'работ') + ', в среднем ' + dsN(avg[h]) + ' фав' : 'работ не выходило')) + '"></i>').join('');
-    return '<div class="ds-hours" role="img" aria-label="Средние фавы по часу выхода">' + bars + '</div>'
-      + '<div class="ds-ax"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span></div>';
+  const dsCalm = () => RM() || dsCard.classList.contains('calm');
+  function dsThumb(x, cls) {
+    const l = dsE((String(x.t || '?').trim().charAt(0) || '?').toUpperCase());
+    return x.th ? '<img' + (cls ? ' class="' + cls + '"' : '') + ' src="' + dsE(x.th) + '" alt="" loading="lazy" data-l="' + l + '">'
+      : '<b class="ph' + (cls ? ' ' + cls : '') + '" style="--h:' + dsHue(x.t) + '">' + l + '</b>';
+  }
+  // битая картинка (ссылка устарела) — цветной квадрат с буквой
+  function dsFixImgs(root) {
+    root.querySelectorAll('img[data-l]').forEach((im) => {
+      im.onerror = () => { const b = document.createElement('b'); b.className = ((im.getAttribute('class') || '') + ' ph').trim(); b.textContent = im.dataset.l; b.style.setProperty('--h', dsHue(im.dataset.l)); im.replaceWith(b); };
+    });
+  }
+  function dsSpark(vals, id) {
+    let pts = [];
+    vals.forEach((v, i) => { if (v != null && Number.isFinite(v)) pts.push([i, v]); });
+    if (pts.length > 12) pts = pts.map(([i], j) => { const w = pts.slice(Math.max(0, j - 1), j + 2); return [i, w.reduce((a, q) => a + q[1], 0) / w.length]; });
+    if (pts.length < 2) return '';
+    const n = Math.max(1, vals.length - 1), max = Math.max(...pts.map((p) => p[1])) || 1;
+    const P = pts.map(([i, v]) => [i / n * 100, 31 - v / max * 24]), line = dsSmooth(P);
+    return '<svg class="ds-spark" viewBox="0 0 100 34" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="' + id + '" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="s0"/><stop offset="1" class="s1"/></linearGradient></defs>'
+      + '<path fill="url(#' + id + ')" d="' + line + ' L' + P[P.length - 1][0].toFixed(1) + ',34 L' + P[0][0].toFixed(1) + ',34 Z"/><path class="l" d="' + line + '"/></svg>';
+  }
+  function dsDelta(cur, prev, days) {
+    if (prev == null || !prev) return '';
+    const ch = cur / prev - 1, s = ch >= 0.03 ? 'up' : ch <= -0.03 ? 'down' : 'flat';
+    return '<span class="ds-kd" data-s="' + s + '">' + (s === 'flat' ? '≈' : (ch > 0 ? '▲ ' : '▼ ') + Math.min(999, Math.round(Math.abs(ch) * 100)) + '%') + '</span>';
+  }
+  function dsKpi(c, ic, v, f, label, delta, spark, tip, i) {
+    return '<div class="ds-k ds-tilt" data-c="' + c + '" style="animation-delay:' + (i * 60) + 'ms"' + (tip ? ' data-tip="' + dsE(tip) + '"' : '') + '>' + spark
+      + '<span class="ds-ki">' + ic + '</span>' + delta + '<b class="ds-kv" data-cu="' + v + '" data-f="' + f + '">' + (f === 'money' ? dsMoney(v) : f === 'int' ? Math.round(v) : dsN(v)) + '</b>'
+      + '<span class="ds-kl">' + dsE(label) + '</span></div>';
+  }
+  function dsCountUp(root) {
+    const els = [...root.querySelectorAll('[data-cu]')];
+    if (!els.length) return;
+    const fmt = (el, v) => (el.dataset.f === 'money' ? dsMoney(v) : el.dataset.f === 'int' ? String(Math.round(v)) : dsN(v));
+    if (dsCalm()) { els.forEach((el) => { el.textContent = fmt(el, +el.dataset.cu); }); return; }
+    const t0 = performance.now(), D = 950;
+    const step = (t) => {
+      const q = Math.min(1, (t - t0) / D), e = 1 - Math.pow(1 - q, 3);
+      els.forEach((el) => { el.textContent = fmt(el, +el.dataset.cu * e); });
+      if (q < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+  function dsBars(list, cls, h) {
+    const max = Math.max(0, ...list.map((x) => x.v)) || 1;
+    return '<div class="ds-bars' + (cls ? ' ' + cls : '') + '" style="height:' + (h || 100) + 'px">' + list.map((x, i) => '<i data-tip="' + dsE(x.tip.filter(Boolean).join('\n')) + '" style="--h:'
+      + (x.v ? Math.max(4, Math.round(x.v / max * 100)) : 3) + '%;--d:' + Math.min(600, i * 14) + 'ms"' + (x.on ? ' data-on' : '') + (x.v ? '' : ' data-z') + '></i>').join('') + '</div>';
+  }
+  function dsArea(S, key, w) {
+    const B = S.B;
+    if (!B.length) return '';
+    const H = 172, L = 38, R = 10, T = 16, BT = 24, iw = Math.max(60, w - L - R), ih = H - T - BT, base = T + ih;
+    const vals = B.map((b) => b[key]), max = dsNice(Math.max(1, ...vals));
+    const X = (i) => L + (B.length === 1 ? iw / 2 : i / (B.length - 1) * iw), Y = (v) => T + ih - v / max * ih;
+    const P = B.map((b, i) => [X(i), Y(b[key])]), line = dsSmooth(P);
+    let g = '';
+    [0, 0.5, 1].forEach((q) => {
+      const y = (T + ih - q * ih).toFixed(1);
+      g += '<line class="g" x1="' + L + '" x2="' + (L + iw) + '" y1="' + y + '" y2="' + y + '"/><text class="yl" x="' + (L - 7) + '" y="' + (+y + 3.5) + '" text-anchor="end">' + dsN(max * q) + '</text>';
+    });
+    // последние дни — работы ещё набирают фавы: светлая полоса, чтобы провал в конце не пугал
+    let fr = '';
+    const fi = B.findIndex((b) => b.t1 > S.ripe);
+    if (key !== 'n' && fi >= 0) {
+      const x0 = Math.max(L, fi === 0 ? L : X(fi) - (B.length > 1 ? iw / (B.length - 1) / 2 : 0));
+      fr = '<rect class="fr" x="' + x0.toFixed(1) + '" y="' + T + '" width="' + (L + iw - x0).toFixed(1) + '" height="' + ih + '" rx="6"/>'
+        + (L + iw - x0 > 46 ? '<text class="fl" x="' + (L + iw - 4) + '" y="' + (T + 11) + '" text-anchor="end">набирают</text>' : '');
+    }
+    const xs = [...new Set([0, Math.round((B.length - 1) / 2), B.length - 1])];
+    const xl = xs.map((i, j) => '<text class="xl" x="' + X(i).toFixed(1) + '" y="' + (H - 6) + '" text-anchor="' + (xs.length === 1 ? 'middle' : j === 0 ? 'start' : j === xs.length - 1 ? 'end' : 'middle') + '">' + dsE(dsBLab(B[i], S.unit)) + '</text>').join('');
+    // подпись только у пика — остальное в подсказке
+    const pi = vals.indexOf(Math.max(...vals));
+    const pk = vals[pi] > 0 ? '<circle class="pd" r="3.5" cx="' + P[pi][0].toFixed(1) + '" cy="' + P[pi][1].toFixed(1) + '"/><text class="pk" x="' + Math.min(L + iw - 2, Math.max(L + 2, P[pi][0])).toFixed(1) + '" y="' + Math.max(10, P[pi][1] - 8).toFixed(1)
+      + '" text-anchor="' + (P[pi][0] > L + iw - 30 ? 'end' : P[pi][0] < L + 30 ? 'start' : 'middle') + '">' + (key === 'f' ? '★ ' : key === 'v' ? '👁 ' : '') + dsN(vals[pi]) + '</text>' : '';
+    dsState.area = { P, B, unit: S.unit, L, iw, w, key };
+    return '<svg viewBox="0 0 ' + w + ' ' + H + '" role="img" aria-label="' + (key === 'f' ? 'Фавы' : key === 'v' ? 'Просмотры' : 'Работы') + ' по дням выхода">'
+      + '<defs><linearGradient id="dsAreaG" x1="0" y1="0" x2="0" y2="1"><stop offset="0" class="a0"/><stop offset="1" class="a1"/></linearGradient></defs>'
+      + g + fr + '<path class="ar" fill="url(#dsAreaG)" d="' + line + ' L' + P[P.length - 1][0].toFixed(1) + ',' + base + ' L' + P[0][0].toFixed(1) + ',' + base + ' Z"/>'
+      + '<path class="ln" pathLength="1" d="' + line + '"/>' + pk + xl
+      + '<line class="x" x1="0" x2="0" y1="' + T + '" y2="' + base + '"/><circle class="dot" r="4.5" cx="0" cy="0"/></svg>';
+  }
+  function dsTipShow(lines, cx, cy) {
+    const tip = dsQ('#dsTip'), cr = dsCard.getBoundingClientRect();
+    tip.textContent = '';
+    lines.forEach((t, i) => { const e = document.createElement(i ? 'span' : 'b'); e.textContent = t; tip.appendChild(e); });
+    tip.classList.add('on');
+    const w = tip.offsetWidth, h = tip.offsetHeight;
+    let x = cx - cr.left - w / 2, y = cy - cr.top - h - 10;
+    x = Math.max(8, Math.min(cr.width - w - 8, x));
+    if (y < 8) y = cy - cr.top + 14;
+    tip.style.left = x + 'px'; tip.style.top = y + 'px';
+  }
+  const dsTipHide = () => { const t = dsQ('#dsTip'); if (t) t.classList.remove('on'); };
+
+  // ---------- разделы ----------
+  function dsTabOv(k, w) {
+    let h = '';
+    if (!k.count) return '<div class="ds-empty"><div class="big">🗓️</div><b>' + dsE(dsPerWord()[0].toUpperCase() + dsPerWord().slice(1)) + ' работ не выходило</b>Выберите другой период — например, «30 дней» или «Свой период»</div>';
+    const S = k.series, cap = (S.unit === 'd' ? 'По дням' : S.unit === 'w' ? 'По неделям' : 'По месяцам') + ' выхода: работы, вышедшие ' + (S.unit === 'd' ? 'в этот день' : S.unit === 'w' ? 'на этой неделе' : 'в этом месяце') + ', и сколько они набрали к моменту сбора';
+    h += '<div class="ds-card"><div class="ds-ct"><b>Как набирали</b><div class="ds-mt" id="dsMetric">' + [['f', 'Фавы'], ['v', 'Просмотры'], ['n', 'Работы']]
+      .map(([m, t]) => '<button data-m="' + m + '" aria-pressed="' + (dsState.metric === m) + '">' + t + '</button>').join('') + '</div></div>'
+      + '<div class="ds-ch" id="dsArea">' + dsArea(S, dsState.metric, w) + '</div><p class="ds-cap">' + cap + '</p></div>';
+    const T = k.top;
+    if (T.length) {
+      const pod = (x, r) => '<a class="ds-pc ds-tilt" data-r="' + r + '" href="' + dsE(dsLink(x)) + '" target="_blank" rel="noopener" data-tip="' + dsE(x.t + '\n' + (x.p ? dsDayStr(x.p) + ' · ' : '') + '💬 ' + x.c) + '">'
+        + '<span class="im">' + dsThumb(x) + '<i class="md">' + r + '</i></span><span class="t">' + dsE(x.t || 'Без названия') + '</span><span class="s"><i>★</i> ' + dsN(x.f) + ' · 👁 ' + dsN(x.v) + '</span></a>';
+      const order = T.length >= 3 ? [[T[1], 2], [T[0], 1], [T[2], 3]] : T.length === 2 ? [[T[1], 2], [T[0], 1]] : [[T[0], 1]];
+      h += '<div class="ds-card"><div class="ds-ct"><b>Топ работ</b><small>' + dsE(dsPerWord()) + '</small></div><div class="ds-pod"' + (T.length < 3 ? ' style="grid-template-columns:repeat(' + T.length + ',minmax(0,160px));justify-content:center"' : '') + '>'
+        + order.map(([x, r]) => pod(x, r)).join('') + '</div>'
+        + (T.length > 3 ? '<div class="ds-list">' + T.slice(3).map((x, i) => '<a href="' + dsE(dsLink(x)) + '" target="_blank" rel="noopener" style="animation-delay:' + (i * 40) + 'ms"><i>' + (i + 4) + '</i>' + dsThumb(x)
+          + '<span>' + dsE(x.t || 'Без названия') + '</span><small class="f">' + dsN(x.f) + '</small><small>👁 ' + dsN(x.v) + '</small></a>').join('') + '</div>' : '') + '</div>';
+    }
+    const ins = dsInsights(k);
+    if (ins.length) h += '<div class="ds-card"><div class="ds-ct"><b>Что это значит</b></div><div class="ds-ins">' + ins.map(([e, t], i) => '<div class="ds-in" style="animation-delay:' + (i * 50) + 'ms"><i>' + e + '</i><span>' + t + '</span></div>').join('') + '</div></div>';
+    return h;
+  }
+  function dsTabTime(k) {
+    let h = '';
+    const b = k.best;
+    dsState.best = b;
+    h += b ? '<div class="ds-card ds-bestc ds-tilt"><div class="ds-bw"><small>Лучшее время выхода' + (k.hAll ? ' · по всем собранным' : '') + '</small><b>' + fmt12(b.from, 0) + ' – ' + fmt12(b.to, 0) + '</b><span>'
+        + (b.lift > 1.05 ? '+' + Math.round((b.lift - 1) * 100) + '% фавов к среднему · ' : '') + 'в среднем ' + dsN(b.avg) + ' фав · по ' + b.total + ' ' + dsPl(b.total, 'работе', 'работам', 'работам') + '</span></div>'
+        + '<button class="ds-go" id="dsUse" title="Поставить эти часы в планировщик Студии">В планировщик</button></div>'
+      : '<div class="ds-empty"><div class="big">⏰</div><b>Лучшее время пока не видно</b>Нужно хотя бы 6 работ старше 3 дней в одном окне из 3 часов — соберите период подлиннее</div>';
+    if (k.hours.some((x) => x[1])) {
+      const inB = (hr) => b && [...Array(b.width).keys()].some((q) => (b.from + q) % 24 === hr);
+      h += '<div class="ds-card"><div class="ds-ct"><b>Фавы по часу выхода</b><small>в среднем на работу</small></div>'
+        + dsBars(k.hours.map((x, hr) => ({ v: x[1] ? x[0] / x[1] : 0, on: inB(hr), tip: [fmt12(hr, 0) + '–' + fmt12((hr + 1) % 24, 0), x[1] ? x[1] + ' ' + dsPl(x[1], 'работа', 'работы', 'работ') + ' · в среднем ' + dsN(x[0] / x[1]) + ' фав' : 'работ не выходило'] })), '', 110)
+        + '<div class="ds-ax"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span></div>'
+        + '<p class="ds-cap">По часам компьютера (как у планировщика). Работы младше 3 дней не считаются — они ещё набирают</p></div>';
+      const wd = k.wd.map(([s, n]) => (n ? s / n : 0)), bw = wd.indexOf(Math.max(...wd));
+      h += '<div class="ds-card"><div class="ds-ct"><b>По дням недели</b><small>фав на работу</small></div>'
+        + dsBars(k.wd.map(([s, n], i) => ({ v: n ? s / n : 0, on: i === bw && n >= 2, tip: [DS_WDL[i][0].toUpperCase() + DS_WDL[i].slice(1), n ? n + ' ' + dsPl(n, 'работа', 'работы', 'работ') + ' · в среднем ' + dsN(s / n) + ' фав' : 'работ не выходило'] })), '', 84)
+        + '<div class="ds-ax7">' + DS_WD.map((x, i) => '<span' + (i === bw && k.wd[i][1] >= 2 ? ' data-on' : '') + '>' + x + '</span>').join('') + '</div></div>';
+    }
+    return h;
+  }
+  function dsThRows(list, max, avg, cls, money) {
+    return '<div class="ds-tbs">' + list.map((t, i) => {
+      const v = money ? t.s : t.f;
+      return '<div class="ds-tb' + (cls ? ' ' + cls : '') + '" style="animation-delay:' + (i * 35) + 'ms" data-tip="' + dsE('«' + t.w + '»\n' + t.n + ' ' + dsPl(t.n, money ? 'продажа' : 'работа', money ? 'продажи' : 'работы', money ? 'продаж' : 'работ')
+        + (money ? ' · ' + dsMoney(t.s) : ' · в среднем ' + dsN(t.f) + ' фав' + (avg ? ' · ' + (t.f / avg).toFixed(1).replace('.', ',') + '× к среднему' : ''))) + '">'
+        + '<span class="w">' + dsE(t.w) + '</span><span class="tr"><i style="--w:' + Math.max(3, Math.round(v / (max || 1) * 100)) + '%;--d:' + (i * 35) + 'ms"></i>'
+        + (avg && !money ? '<em style="--avg:' + Math.min(100, Math.round(avg / (max || 1) * 100)) + '%"></em>' : '') + '</span>'
+        + '<b>' + (money ? dsMoney(t.s) : '★ ' + dsN(t.f)) + '</b><small>×' + t.n + '</small></div>';
+    }).join('') + '</div>';
+  }
+  function dsTabTh(k) {
+    if (!k.count) return dsTabOv(k, 0);
+    if (!k.themes.length) return '<div class="ds-empty"><div class="big">🔤</div><b>Мало повторяющихся слов</b>Темы считаются по словам из названий: слово должно быть хотя бы в нескольких работах. Выберите период подлиннее</div>';
+    const max = Math.max(...k.themes.map((t) => t.f), ...k.weak.map((t) => t.f), k.avgF);
+    let h = '<div class="ds-card"><div class="ds-ct"><b>Темы, которые собирают больше фав</b><small>по словам из названий</small></div>' + dsThRows(k.themes, max, k.avgF)
+      + '<div class="ds-leg"><em></em>среднее по всем работам — ' + dsN(k.avgF) + ' фав · ×N — сколько работ со словом</div></div>';
+    if (k.weak.length) h += '<div class="ds-card"><div class="ds-ct"><b>Заходят слабее</b><small>ниже среднего</small></div>' + dsThRows(k.weak, max, k.avgF, 'weak') + '</div>';
+    return h;
+  }
+  function dsTabSale(k) {
+    const s = k.sales;
+    if (!s.has) return '<div class="ds-empty"><div class="big">💵</div><b>Продажи ещё не собраны</b>Нажмите «Обновить» — скрипт пролистает уведомления о продажах (Transactions) и посчитает, что покупают</div>';
+    const pd = k.prevSales;
+    let h = '<div class="ds-kpis sm">'
+      + dsKpi('s', DS_I.s, s.sum, 'money', 'заработано', dsDelta(s.sum, pd && pd.sum), '', '', 0)
+      + dsKpi('w', DS_I.b, s.n, 'int', dsPl(s.n, 'продажа', 'продажи', 'продаж'), dsDelta(s.n, pd && pd.n), '', '', 1)
+      + dsKpi('f', DS_I.t, s.n ? s.sum / s.n : 0, 'money', 'средний чек', '', '', '', 2)
+      + dsKpi('v', DS_I.g, s.pts, 'int', 'Points в подарок' + (s.gn ? ' · ' + s.gn : ''), '', '', '', 3) + '</div>';
+    if (!s.n && !s.gn) return h + '<div class="ds-empty"><div class="big">🛍️</div><b>' + dsE(dsPerWord()[0].toUpperCase() + dsPerWord().slice(1)) + ' продаж не было</b>Как только кто-то купит — появится здесь. Звук «Продано» включается в «Инструментах»</div>';
+    const S = k.series;
+    if (s.n) {
+      h += '<div class="ds-card"><div class="ds-ct"><b>Продажи ' + (S.unit === 'd' ? 'по дням' : S.unit === 'w' ? 'по неделям' : 'по месяцам') + '</b><small>' + dsE(dsPerWord()) + '</small></div>'
+        + dsBars(S.B.map((b) => ({ v: b.s, tip: [dsBLab(b, S.unit), b.sn ? b.sn + ' ' + dsPl(b.sn, 'продажа', 'продажи', 'продаж') + ' · ' + dsMoney(b.s) : 'продаж не было'] })), 'money', 96)
+        + '<div class="ds-ax">' + [...new Set([0, Math.round((S.B.length - 1) / 2), S.B.length - 1])].map((i) => '<span>' + dsE(dsBLab(S.B[i], S.unit)) + '</span>').join('') + '</div></div>';
+      const byT = new Map();
+      s.list.forEach((x) => {
+        const key = String(x.t || '').toLowerCase() || x.id, g = byT.get(key) || { t: x.t, th: x.th, u: x.u, n: 0, s: 0 };
+        g.n++; g.s += x.$ || 0; if (!g.th && x.th) g.th = x.th; if (!g.u && x.u) g.u = x.u;
+        byT.set(key, g);
+      });
+      const top = [...byT.values()].sort((a, b) => b.s - a.s || b.n - a.n).slice(0, 8);
+      h += '<div class="ds-card"><div class="ds-ct"><b>Что покупают</b><small>' + byT.size + ' ' + dsPl(byT.size, 'работа', 'работы', 'работ') + '</small></div><div class="ds-list">'
+        + top.map((x, i) => '<a ' + (x.u ? 'href="' + dsE(x.u) + '" target="_blank" rel="noopener"' : '') + ' style="animation-delay:' + (i * 40) + 'ms"><i>' + (i + 1) + '</i>' + dsThumb(x)
+          + '<span>' + dsE(x.t || 'Без названия') + '</span>' + (x.n > 1 ? '<small>×' + x.n + '</small>' : '') + '<small class="m">' + dsMoney(x.s) + '</small></a>').join('') + '</div></div>';
+      const byW = new Map();
+      s.list.forEach((x) => { if (!x.who) return; const g = byW.get(x.who) || { who: x.who, n: 0, s: 0 }; g.n++; g.s += x.$ || 0; byW.set(x.who, g); });
+      const buyers = [...byW.values()].sort((a, b) => b.n - a.n || b.s - a.s).slice(0, 12), rep = [...byW.values()].filter((g) => g.n > 1).length;
+      if (buyers.length) {
+        h += '<div class="ds-card"><div class="ds-ct"><b>Покупатели</b><small>' + byW.size + (rep ? ' · вернулись ' + rep : '') + '</small></div><div class="ds-buy">'
+          + buyers.map((g, i) => '<a href="https://www.deviantart.com/' + encodeURIComponent(g.who) + '" target="_blank" rel="noopener" style="animation-delay:' + (i * 30) + 'ms"><b class="av" style="--h:' + dsHue(g.who) + '">'
+            + dsE(g.who[0].toUpperCase()) + '</b>' + dsE(g.who) + '<small>' + (g.n > 1 ? '×' + g.n + ' · ' : '') + '<b>' + dsMoney(g.s) + '</b></small></a>').join('') + '</div></div>';
+      }
+      const sw = dsWords(s.list, (x) => x.$ || 0, 2).sort((a, b) => b.s - a.s || b.n - a.n).slice(0, 10);
+      if (sw.length) h += '<div class="ds-card"><div class="ds-ct"><b>Темы, которые продаются</b><small>по словам из названий</small></div>' + dsThRows(sw, Math.max(...sw.map((t) => t.s)), 0, 'money', true) + '</div>';
+    }
+    if (s.gn) {
+      const byG = new Map();
+      s.gifts.forEach((x) => { const g = byG.get(x.who) || { who: x.who, n: 0, p: 0 }; g.n++; g.p += x.pts || 0; byG.set(x.who, g); });
+      h += '<div class="ds-card"><div class="ds-ct"><b>Подарили Points</b><small>' + s.pts + ' pts</small></div><div class="ds-buy">'
+        + [...byG.values()].sort((a, b) => b.p - a.p).slice(0, 12).map((g) => '<a href="https://www.deviantart.com/' + encodeURIComponent(g.who) + '" target="_blank" rel="noopener"><b class="av" style="--h:' + dsHue(g.who) + '">'
+          + dsE(g.who[0].toUpperCase()) + '</b>' + dsE(g.who) + '<small><b>' + g.p + '</b> pts</small></a>').join('') + '</div></div>';
+    }
+    h += '<p class="ds-cap">Из уведомлений DA о продажах (Transactions). Если уведомления удаляли — этих продаж здесь не будет</p>';
+    return h;
+  }
+
+  // ---------- отрисовка ----------
+  function dsPaintHead() {
+    const me = aiMe(), d = dsLoad(me);
+    dsQ('#dsAv').textContent = (me || '?')[0].toUpperCase();
+    dsQ('#dsTitle').textContent = 'Что заходит' + (me ? ' у ' + me : '');
+    dsQ('#dsInfo').textContent = d ? 'Обновлено ' + dsAgo(d.at) + ' · собрано ' + d.items.length + ' ' + dsPl(d.items.length, 'работа', 'работы', 'работ') + (d.full ? '' : ' из ' + d.total)
+      : 'Просмотры, фавы и продажи ваших работ';
+    dsQ('#dsGoT').textContent = dsState.busy ? 'Стоп' : d ? 'Обновить' : 'Собрать';
+    dsQ('#dsGo').classList.toggle('busy', dsState.busy);
+    const p = dsPer;
+    dsQ('#dsPer').innerHTML = tH(DS_PRE.map(([k, t]) => '<button data-p="' + k + '" aria-pressed="' + (p.preset === k) + '">' + t + '</button>').join('')
+      + '<button data-p="custom" aria-pressed="' + (p.preset === 'custom') + '" title="Выбрать даты в календаре">' + DS_I.cal + '<span>' + (p.preset === 'custom' ? dsRangeShort(p.from, p.to) : 'Свой период') + '</span></button>');
   }
   function dsPaint() {
     if (!dsCard) return;
-    const d = dsMine(), me = aiMe();
-    dsQ('#dsTitle').textContent = 'Что заходит' + (d ? ' у ' + d.user : me ? ' у ' + me : '');
-    dsQ('#dsGoT').textContent = dsState.busy ? 'Стоп' : d ? 'Обновить' : 'Собрать';
-    dsQ('#dsGo').classList.toggle('busy', dsState.busy);
-    dsQ('#dsPer').hidden = !d;
-    dsQ('#dsPer').querySelectorAll('[data-v]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === dsPer)));
-    const body = dsQ('#dsBody');
+    dsPaintHead();
+    const me = aiMe(), d = dsLoad(me), S = dsSalesLoad(me), body = dsQ('#dsBody'), tabs = dsQ('#dsTabs');
     dsState.best = null;
     if (!d) {
-      dsQ('#dsInfo').textContent = 'Просмотры и фавы ваших работ — что нравится аудитории';
-      body.innerHTML = tH('<div class="ds-empty"><b>Соберу статистику ваших последних работ</b> (' + DS_MAX + ', а если выкладываете много — за два месяца) — какие темы '
-        + 'собирают больше фав, топ работ и в какие часы работы заходят лучше. Только читаю вашу галерею, ничего не меняю. Займёт до минуты.</div>');
+      dsQ('#dsKpis').innerHTML = tH(''); dsQ('#dsCover').innerHTML = tH(''); tabs.hidden = true; dsState.k = null;
+      body.innerHTML = tH('<div class="ds-empty"><div class="big">📊</div><b>Соберу статистику ваших работ</b>Последние ' + DS_MAX + ' работ (а если выкладываете много — за два месяца) и продажи из уведомлений. '
+        + 'Только читаю — на DA ничего не меняю. Займёт до минуты<div class="ds-feat"><span>📈 Фавы и просмотры с динамикой</span><span>🏆 Топ работ и выводы</span><span>⏰ Лучшее время и дни недели</span>'
+        + '<span>🔥 Темы, которые заходят</span><span>💵 Продажи и покупатели</span><span>📅 Любой период в календаре</span></div></div>');
       return;
     }
-    const per = dsPer === 'all' ? 'all' : +dsPer, s = dsSum(d, per);
-    // за сколько дней собраны работы: у кого их много, «90 дней» могут быть покрыты не целиком
-    const old = d.items.reduce((m, x) => (x.p && x.p < m ? x.p : m), d.at), span = Math.max(1, Math.round((d.at - old) / DS_DAY));
-    const cut = d.total > d.items.length;
-    dsQ('#dsInfo').textContent = (per === 'all'
-      ? s.count + ' ' + dsPl(s.count, 'последняя работа', 'последние работы', 'последних работ') + (cut ? ' из ' + d.total : '') + ' · за ' + span + ' ' + dsPl(span, 'день', 'дня', 'дней')
-      : s.count + ' ' + dsPl(s.count, 'работа', 'работы', 'работ') + ' за ' + per + ' дней' + (cut && span < per ? ' (собраны только последние ' + span + ' ' + dsPl(span, 'день', 'дня', 'дней') + ')' : ''))
-      + ' · обновлено ' + dsAgo(d.at);
-    let h = '';
-    if (!s.count) {
-      h += '<div class="ds-empty">За последние ' + per + ' дней работ не выходило (среди последних ' + d.items.length + ' в галерее)</div>';
-    } else {
-      h += '<div class="ministats">'
-        + '<div class="ms"><b class="num">' + s.count + '</b><span>' + dsPl(s.count, 'работа', 'работы', 'работ') + '</span></div>'
-        + '<div class="ms" title="Средние фавы на работу (без работ младше 3 дней)"><b class="num">' + dsN(s.avgF) + '</b><span>★ фав на работу</span></div>'
-        + '<div class="ms" title="Средние просмотры на работу (без работ младше 3 дней)"><b class="num">' + dsN(s.avgV) + '</b><span>👁 просмотров</span></div></div>';
-      if (s.fresh && s.fresh < s.count) h += '<p class="ds-note">' + s.fresh + ' ' + dsPl(s.fresh, 'свежая работа', 'свежие работы', 'свежих работ') + ' (младше 3 дней) ещё набирают фавы — в средних и темах не считаются</p>';
-      else if (s.fresh) h += '<p class="ds-note">Все работы младше 3 дней — они ещё набирают фавы, цифры вырастут</p>';
-    }
-    // ход аккаунта и лучшее время — по всем собранным работам: так данных больше и вывод надёжнее
-    const tr = per === 'all' ? dsTrend(d.items, d.at) : null;
-    if (tr && tr.ch) {
-      const pc = Math.round((tr.ch - 1) * 100), k = tr.ch >= 1.15 ? 'up' : tr.ch <= 0.7 ? 'down' : 'flat';
-      h += '<div class="ds-trend" data-k="' + k + '">' + (k === 'up' ? '📈 <b>Растёт</b>' : k === 'down' ? '📉 <b>Проседает</b>' : '➖ <b>Ровно</b>')
-        + ': работы последних двух недель — в среднем ' + dsN(tr.r) + ' фав, до этого ' + dsN(tr.b) + (Math.abs(pc) >= 3 ? ' (' + (pc > 0 ? '+' : '−') + Math.abs(pc) + '%)' : '')
-        + (k === 'down' ? '. Попробуйте темы, которые заходят лучше, и время ниже' : '') + '</div>';
-    }
-    const hours = dsHours(d.items, d.at), best = dsBest(hours), hasH = hours.some((x) => x[1]);
-    if (hasH) {
-      dsState.best = best;
-      h += '<div class="ds-best"><div class="ds-bt">' + (best
-        ? '<div>⭐ Лучше заходят <b>' + fmt12(best.from, 0) + '–' + fmt12(best.to, 0) + '</b>' + (best.lift > 1.05 ? ' (+' + Math.round((best.lift - 1) * 100) + '% фавов)' : '')
-          + '<small>по ' + best.total + ' ' + dsPl(best.total, 'работе', 'работам', 'работам') + ' старше 3 дней, по часам компьютера: в эти часы в среднем ' + dsN(best.avg) + ' фав</small></div>'
-          + '<button class="pbtn" id="dsUse" title="Поставить эти часы в планировщик Студии">В планировщик</button>'
-        : '<div><b>Лучшее время выхода</b><small>Пока мало работ старше 3 дней, чтобы сравнить часы — нужно хотя бы 6 в одном окне из 3 часов</small></div>')
-        + '</div>' + dsHoursHtml(hours, best) + '</div>';
-    }
-    if (s.count) {
-      h += '<div class="ai-l"><span>Темы, которые собирают больше фав</span></div>';
-      h += s.themes.length
-        ? '<div class="ds-chips hot">' + s.themes.map((t, i) => '<span style="animation-delay:' + (i * 25) + 'ms" title="' + t.n + ' ' + dsPl(t.n, 'работа', 'работы', 'работ') + ' со словом «' + dsE(t.w) + '» · в среднем ' + dsN(t.f) + ' фав">'
-          + dsE(t.w) + '<b>★ ' + dsN(t.f) + '</b></span>').join('') + '</div>'
-        : '<div class="ds-chips"><small>Мало повторяющихся слов в названиях, чтобы сравнить темы</small></div>';
-      if (s.weak.length) {
-        h += '<div class="ai-l"><span>Заходят слабее</span></div><div class="ds-chips weak">' + s.weak.map((t) => '<span title="' + t.n + ' ' + dsPl(t.n, 'работа', 'работы', 'работ') + ' · в среднем ' + dsN(t.f) + ' фав">'
-          + dsE(t.w) + '<b>★ ' + dsN(t.f) + '</b></span>').join('') + '</div>';
-      }
-      h += '<div class="ai-l"><span>Топ работ</span></div><div class="ds-list">' + s.top.map((x, i) => '<a ' + (x.u ? 'href="' + dsE(x.u) + '" target="_blank" rel="noopener"' : '')
-        + ' style="animation-delay:' + (i * 30) + 'ms" title="' + dsE(x.t) + (x.p ? ' · ' + dsE(new Date(x.p).toLocaleDateString('ru-RU')) : '') + ' · 💬 ' + x.c + '"><i>' + (i + 1) + '</i>'
-        + (x.th ? '<img src="' + dsE(x.th) + '" alt="" loading="lazy">' : '<b class="ph"></b>')
-        + '<span>' + dsE(x.t || 'Без названия') + '</span><small class="f">★ ' + dsN(x.f) + '</small><small>👁 ' + dsN(x.v) + '</small></a>').join('') + '</div>';
-    }
-    body.innerHTML = tH(h);
-    // картинка не загрузилась (ссылка устарела) — серый квадрат вместо битой иконки
-    body.querySelectorAll('.ds-list img').forEach((im) => { im.onerror = () => { const b = document.createElement('b'); b.className = 'ph'; im.replaceWith(b); }; });
+    const r = dsRange(), k = dsCalc(d, S, r);
+    dsState.k = k;
+    const B = k.series.B, pd = k.prev, word = dsPerWord(), pw = k.prevDays ? 'к прошлым ' + k.prevDays + ' ' + dsPl(k.prevDays, 'дню', 'дням', 'дням') : '';
+    const kp = dsQ('#dsKpis');
+    kp.innerHTML = tH(
+      dsKpi('w', DS_I.w, k.count, 'int', dsPl(k.count, 'работа', 'работы', 'работ') + ' ' + word, dsDelta(k.count, pd && pd.count), dsSpark(B.map((b) => b.n), 'dsSpW'), pd ? pw + ': ' + pd.count : '', 0)
+      + dsKpi('f', DS_I.f, k.avgF, 'n', 'фав на работу', dsDelta(k.avgF, pd && pd.avgF), dsSpark(B.map((b) => (b.n ? b.f / b.n : null)), 'dsSpF'), 'Всего ' + dsN(k.sumF) + ' фав' + (pd ? ' · ' + pw + ': ' + dsN(pd.avgF) : ''), 1)
+      + dsKpi('v', DS_I.v, k.avgV, 'n', 'просмотров на работу', dsDelta(k.avgV, pd && pd.avgV), dsSpark(B.map((b) => (b.n ? b.v / b.n : null)), 'dsSpV'), 'Всего ' + dsN(k.sumV) + ' просмотров' + (pd ? ' · ' + pw + ': ' + dsN(pd.avgV) : ''), 2)
+      + dsKpi('s', DS_I.s, k.sales.sum, 'money', k.sales.has ? k.sales.n + ' ' + dsPl(k.sales.n, 'продажа', 'продажи', 'продаж') : 'продажи — «Обновить»',
+        dsDelta(k.sales.sum, k.prevSales && k.prevSales.sum), dsSpark(B.map((b) => b.s), 'dsSpS'), k.prevSales ? pw + ': ' + dsMoney(k.prevSales.sum) : '', 3));
+    dsCountUp(kp);
+    // собрано меньше, чем нужно периоду
+    const gaps = [];
+    if (k.gapFrom) gaps.push('работы собраны только с ' + dsDayStr(k.gapFrom));
+    if (k.cutAll) gaps.push('собраны последние ' + k.cutAll + ' из ' + d.total + ' работ');
+    if (k.sales.gap) gaps.push('продажи — с ' + dsDayStr(k.sales.gap));
+    const gt = gaps.join(', ');
+    dsQ('#dsCover').innerHTML = tH(gaps.length ? '<div class="ds-cover"><i>⏳</i><span>' + dsE(gt[0].toUpperCase() + gt.slice(1)) + '</span><button class="pbtn" id="dsMore"' + (dsState.busy ? ' disabled' : '') + '>Догрузить</button></div>' : '');
+    tabs.hidden = false;
+    dsPaintBody();
   }
-  function dsSlim(d) {
-    const keep = new Set();
-    DS_PERS.forEach((p) => dsSum(d, p === 'all' ? 'all' : +p).top.forEach((x) => keep.add(x.id)));
-    d.items.forEach((x) => { if (!keep.has(x.id)) { delete x.th; delete x.u; } });
-    return d;
+  function dsPaintBody() {
+    const k = dsState.k, body = dsQ('#dsBody'), tabs = dsQ('#dsTabs');
+    if (!k) return;
+    const t = dsState.tab, btn = tabs.querySelector('[data-t="' + t + '"]');
+    tabs.querySelectorAll('[data-t]').forEach((b) => b.setAttribute('aria-selected', String(b === btn)));
+    segThumbFor(tabs, dsQ('#dsTabThumb'), btn);
+    const w = Math.max(240, (body.clientWidth || 520) - 24);
+    dsState.best = k.best; dsState.area = null;
+    body.innerHTML = tH(t === 'time' ? dsTabTime(k) : t === 'th' ? dsTabTh(k) : t === 'sale' ? dsTabSale(k) : dsTabOv(k, w));
+    dsFixImgs(body);
+    dsCountUp(body);
   }
-  async function dsRun() {
+
+  // ---------- календарь «Свой период» (как в программе): месяц, отрезок подсвечен, точки — дни с работами и продажами ----------
+  function dsAct() {
+    const me = aiMe(), d = dsLoad(me), S = dsSalesLoad(me), arts = {}, cash = {};
+    if (d) d.items.forEach((x) => { if (x.p) { const k = dsIso(new Date(x.p)); arts[k] = (arts[k] || 0) + 1; } });
+    if (S) S.items.forEach((x) => { if (x.k === 's') { const k = dsIso(new Date(x.ts)); cash[k] = (cash[k] || 0) + (x.$ || 0); } });
+    return { arts, cash };
+  }
+  function dsCal(box, S, act, onPicked, slide = 0) {
+    if (!S.month) { S.month = dsParseD(S.to); S.month.setDate(1); }
+    const m = S.month, today = dsIso(new Date()), y = m.getFullYear(), mo = m.getMonth(), A = act.arts, C = act.cash;
+    const redraw = (sl) => dsCal(box, S, act, onPicked, sl);
+    if (S.view === 'months') {
+      const yy = S.year || y;
+      const cells = DS_MON_NOM.map((name, k) => {
+        const first = dsIso(new Date(yy, k, 1)), last = dsIso(new Date(yy, k + 1, 0)), pre = first.slice(0, 7);
+        let arts = 0, cash = 0;
+        for (const dd in A) if (dd.startsWith(pre)) arts += A[dd];
+        for (const dd in C) if (dd.startsWith(pre)) cash += C[dd];
+        const cls = [first <= S.to && last >= S.from && 'in', yy === y && k === mo && 'cur'].filter(Boolean).join(' ');
+        return '<button data-mm="' + k + '" class="' + cls + '"' + (first > today ? ' disabled' : '') + '><b>' + name.slice(0, 3) + '</b><small>' + (arts ? arts + ' ' + dsPl(arts, 'работа', 'работы', 'работ') : '—') + '</small>'
+          + (cash ? '<small class="m">' + dsMoney(cash) + '</small>' : '') + '</button>';
+      }).join('');
+      box.innerHTML = tH('<div class="dc-h"><button class="dc-nav" data-my="-1" aria-label="Год назад">' + DS_I.l + '</button><b class="dc-t" data-back>' + yy + '</b><button class="dc-nav" data-my="1" aria-label="Год вперёд"'
+        + (yy >= new Date().getFullYear() ? ' disabled' : '') + '>' + DS_I.r + '</button></div><div class="dc-m ' + (slide < 0 ? 'sl' : slide > 0 ? 'sr' : 'zm') + '">' + cells + '</div>'
+        + '<div class="dc-leg"><span>Выберите месяц</span><button class="dc-all" data-back>К дням</button></div>');
+      box.querySelectorAll('[data-my]').forEach((b) => { b.onclick = () => { S.year = yy + +b.dataset.my; redraw(+b.dataset.my); }; });
+      box.querySelectorAll('[data-mm]').forEach((b) => { b.onclick = () => { S.month = new Date(yy, +b.dataset.mm, 1); S.view = 'days'; redraw(0); }; });
+      box.querySelectorAll('[data-back]').forEach((b) => { b.onclick = () => { S.view = 'days'; redraw(0); }; });
+      return;
+    }
+    const off = (new Date(y, mo, 1).getDay() + 6) % 7, n = new Date(y, mo + 1, 0).getDate();
+    let lo = S.from, hi = S.to;
+    if (S.pick === 'to' && S.hover) { lo = S.from; hi = S.hover < S.from ? S.from : S.hover; }
+    let cells = '';
+    for (let i = 0; i < off; i++) cells += '<span class="dc-d out"></span>';
+    for (let dd = 1; dd <= n; dd++) {
+      const iso = dsIso(new Date(y, mo, dd)), cls = [iso === lo && 's', iso === hi && 'e', iso > lo && iso < hi && 'in', iso === today && 'today'].filter(Boolean).join(' ');
+      const tip = [A[iso] ? A[iso] + ' ' + dsPl(A[iso], 'работа', 'работы', 'работ') : '', C[iso] ? dsMoney(C[iso]) : ''].filter(Boolean).join(' · ');
+      cells += '<button class="dc-d ' + cls + '" data-d="' + iso + '"' + (iso > today ? ' disabled' : '') + (tip ? ' title="' + dsE(dsDayStr(iso, false) + ': ' + tip) + '"' : '') + '><span class="n">' + dd + '</span>'
+        + (A[iso] || C[iso] ? '<span class="dots">' + (A[iso] ? '<i></i>' : '') + (C[iso] ? '<i class="m"></i>' : '') + '</span>' : '') + '</button>';
+    }
+    const nextOff = dsIso(new Date(y, mo + 1, 1)) > today, whole = DS_MON_NOM[mo].toLowerCase();
+    box.innerHTML = tH('<div class="dc-h"><button class="dc-nav" data-mv="-1" aria-label="Месяц назад">' + DS_I.l + '</button><b class="dc-t" data-months title="Выбрать месяц">' + DS_MON_NOM[mo] + ' ' + y + DS_I.d + '</b>'
+      + '<button class="dc-nav" data-mv="1" aria-label="Месяц вперёд"' + (nextOff ? ' disabled' : '') + '>' + DS_I.r + '</button></div>'
+      + '<div class="dc-w">' + DS_WD.map((x) => '<span>' + x + '</span>').join('') + '</div><div class="dc-g ' + (slide < 0 ? 'sl' : slide > 0 ? 'sr' : '') + '">' + cells + '</div>'
+      + '<div class="dc-leg">' + (S.pick === 'to' ? '<span>Теперь — последний день</span>' : '<span><i></i>работы</span><span><i class="m"></i>продажи</span>')
+      + '<button class="dc-all" data-whole title="С 1-го по последний день месяца">Весь ' + whole + '</button></div>');
+    box.querySelectorAll('[data-mv]').forEach((b) => { b.onclick = () => { S.month = new Date(y, mo + +b.dataset.mv, 1); redraw(+b.dataset.mv); }; });
+    box.querySelector('[data-months]').onclick = () => { S.view = 'months'; S.year = y; redraw(0); };
+    box.querySelector('[data-whole]').onclick = () => {
+      const last = dsIso(new Date(y, mo + 1, 0));
+      S.from = dsIso(new Date(y, mo, 1)); S.to = last > today ? today : last; S.pick = 'from'; S.hover = ''; onPicked(S);
+    };
+    const hover = () => {
+      const l = S.from, h = S.hover && S.hover >= S.from ? S.hover : S.to;
+      box.querySelectorAll('.dc-d[data-d]').forEach((b) => { const dd = b.dataset.d; b.classList.toggle('s', dd === l); b.classList.toggle('e', dd === h); b.classList.toggle('in', dd > l && dd < h); });
+    };
+    box.querySelectorAll('.dc-d[data-d]').forEach((b) => {
+      b.onclick = () => {
+        const dd = b.dataset.d;
+        if (S.pick === 'from') { S.from = dd; if (S.to < dd) S.to = dd; S.pick = 'to'; } else if (dd < S.from) S.from = dd; else { S.to = dd; S.pick = 'from'; }
+        S.hover = ''; onPicked(S);
+      };
+      b.onmouseenter = () => { if (S.pick !== 'to') return; S.hover = b.dataset.d; hover(); };
+    });
+    box.onmouseleave = () => { if (S.hover) { S.hover = ''; hover(); } };
+  }
+  function dsPopPaint() {
+    const S = dsState.cal, pop = dsQ('#dsPop');
+    if (!S) return;
+    const ends = pop.querySelectorAll('.dc-end');
+    ends[0].querySelector('b').textContent = dsDayStr(S.from); ends[1].querySelector('b').textContent = dsDayStr(S.to);
+    ends.forEach((b) => b.classList.toggle('on', b.dataset.end === S.pick));
+    dsCal(pop.querySelector('.dc-cal'), S, dsState.act || (dsState.act = dsAct()), () => {
+      if (S.pick === 'from') { dsPopClose(); dsSetPer({ preset: 'custom', from: S.from, to: S.to }); } else dsPopPaint();
+    });
+  }
+  function dsPopOpen(anchor) {
+    const pop = dsQ('#dsPop');
+    if (dsState.cal) { dsPopClose(); return; }
+    const cur = dsRange(dsPer.preset === 'custom' ? dsPer : { preset: '30d' });
+    dsState.cal = { from: cur.a, to: cur.b, pick: 'from', hover: '' };
+    dsState.act = null;
+    pop.hidden = false;
+    dsPopPaint();
+    const cr = dsCard.getBoundingClientRect(), ar = anchor.getBoundingClientRect(), w = pop.offsetWidth, h = pop.offsetHeight;
+    let x = ar.left - cr.left + ar.width / 2 - w / 2, y = ar.bottom - cr.top + 8;
+    x = Math.max(8, Math.min(cr.width - w - 8, x));
+    if (y + h > cr.height - 8) y = Math.max(8, ar.top - cr.top - h - 8);
+    pop.style.left = x + 'px'; pop.style.top = y + 'px';
+    requestAnimationFrame(() => pop.classList.add('on'));
+  }
+  function dsPopClose() {
+    const pop = dsQ('#dsPop');
+    if (!pop || !dsState.cal) return;
+    pop.classList.remove('on'); pop.hidden = true; dsState.cal = null;
+  }
+  function dsSetPer(p) {
+    dsPer = p;
+    GM_setValue('daStatsPer2', JSON.stringify(p));
+    dsPaint(); // если собрано не всё — над вкладками появится плашка с «Догрузить»
+  }
+
+  // ---------- сбор ----------
+  async function dsRun(more) {
     if (dsState.busy) { dsState.stop = true; dsStatus('Останавливаю…'); return; }
     const me = aiMe();
     if (!me) { dsStatus('Не вижу, кто вошёл в DeviantArt — войдите и обновите страницу', 'err'); return; }
-    dsState.busy = true; dsState.stop = false; dsPaint();
-    dsStatus('Собираю статистику — только читаю галерею…', 'run'); dsProg(0);
-    const items = [];
-    let d = null, err = null;
-    try {
-      d = await dsFetch(me, items, (n, t) => { dsStatus('Собираю статистику · ' + n + (t ? ' из ' + t : '') + ' — только читаю', 'run'); dsProg(t ? n / t : null); });
-    } catch (e) { err = e; }
+    const r = dsRange(), until = dsUntil(r, more), prevD = dsLoad(me);
+    dsState.busy = true; dsState.stop = false; dsPopClose(); dsPaintHead();
+    const mb = dsQ('#dsMore'); if (mb) mb.disabled = true;
+    dsStatus((more ? 'Догружаю' : 'Собираю') + ' работы — только читаю галерею…', 'run'); dsProg(0);
+    const items = more && prevD ? prevD.items.slice() : [];
+    const had = items.length;
+    // догрузка: работы уже собраны до нужной даты (или вся галерея) — галерею не трогаем, только продажи
+    const needG = !more || !prevD || (!prevD.full && (until == null || dsOldest(prevD.items, Date.now()) > until));
+    let gErr = null, sErr = null, res = { total: 0, full: false };
+    if (needG) {
+      try {
+        res = await dsFetch(me, items, until, (n, goal) => { dsStatus((more ? 'Догружаю' : 'Собираю') + ' работы · ' + n + ' из ' + goal + ' — только читаю', 'run'); dsProg(Math.min(0.99, n / goal) * 0.7); });
+      } catch (e) { gErr = e; }
+    }
+    if (items.length > had) {
+      let all = items;
+      // старые работы, которых нет в новом снимке, дописываем — их фавы почти не меняются
+      if (!more && prevD && !res.full) {
+        const old = dsOldest(items, Infinity), seen = new Set(items.map((x) => x.id));
+        all = items.concat(prevD.items.filter((x) => !seen.has(x.id) && x.p && x.p < old));
+      }
+      const full = res.full && !gErr;
+      dsKeep(dsCache, 'daStats_', me, dsSlim({ user: me, at: more && prevD ? prevD.at : Date.now(), total: full ? all.length : Math.max(res.total, all.length, prevD ? prevD.total : 0), full, items: all.slice(0, DS_CAP) }));
+      dsPaint();
+    }
+    // продажи
+    let S = null;
+    if (!dsState.stop) {
+      try {
+        dsStatus('Собираю продажи из уведомлений…', 'run');
+        S = await dsSalesFetch(me, until, (p, n) => { dsStatus('Собираю продажи · ' + p + ' ' + dsPl(p, 'страница', 'страницы', 'страниц') + ' уведомлений' + (n ? ' · новых продаж: ' + n : ''), 'run'); dsProg(0.7 + Math.min(0.29, p / 30 * 0.29)); });
+      } catch (e) { sErr = e; }
+      if (S && S.err) { sErr = S.err; }
+    }
     const stopped = dsState.stop;
-    dsState.busy = false; dsState.stop = false; dsProg(null);
-    // ошибка на середине — то, что успели собрать, тоже годится (это последние работы)
-    if (!d && items.length >= 24) d = { user: me, at: Date.now(), total: items.length, items: items.slice(0, DS_CAP) };
-    if (d && d.items.length) {
-      dsCache[dsKey(me)] = dsSlim(d);
-      try { GM_setValue('daStats_' + dsKey(me), JSON.stringify(d)); } catch (e) { /* не сохранилось — покажем и так */ }
-    }
+    dsState.busy = false; dsState.stop = false; dsState.act = null; dsProg(null);
     dsPaint();
-    if (err && !(d && d.items.length)) {
-      dsStatus(err.status === 429 ? 'DeviantArt просит подождать — попробуйте через минуту' : 'Не получилось собрать: ' + (err.message || err), 'err');
-    } else if (!d || !d.items.length) {
-      dsStatus(stopped ? 'Остановлено' : 'В галерее нет опубликованных работ — считать пока нечего', stopped ? '' : 'err');
-    } else {
-      const s = dsSum(d, 'all'), n = d.items.length, v = Math.round(s.avgV);
-      dsStatus((err || stopped ? (err ? 'DA ответил ошибкой на середине' : 'Остановлено') + ' — посчитал по ' + n + ' ' + dsPl(n, 'работе', 'работам', 'работам')
-        : 'Готово: собрал ' + n + ' ' + dsPl(n, 'работу', 'работы', 'работ')) + ' · в среднем ' + dsN(s.avgF) + ' фав и ' + dsN(s.avgV) + ' ' + dsPl(v, 'просмотр', 'просмотра', 'просмотров'), err ? 'err' : 'ok');
-    }
+    const d = dsLoad(me), why = (e) => (e.status === 429 ? 'DeviantArt просит подождать — попробуйте через минуту' : e.message || String(e));
+    if (!d) { dsStatus(gErr ? 'Не получилось собрать: ' + why(gErr) : stopped ? 'Остановлено' : 'В галерее нет опубликованных работ — считать пока нечего', stopped ? '' : 'err'); return; }
+    const k = dsState.k, n = d.items.length;
+    const parts = [(stopped ? 'Остановлено — ' : gErr ? 'DA ответил ошибкой на середине — ' : 'Готово: ') + 'собрано ' + n + ' ' + dsPl(n, 'работа', 'работы', 'работ')];
+    if (S) parts.push((S.items.filter((x) => x.k === 's').length) + ' ' + dsPl(S.items.filter((x) => x.k === 's').length, 'продажа', 'продажи', 'продаж'));
+    if (sErr) parts.push((S ? 'продажи собраны не до конца — DA ответил ошибкой: ' : 'продажи не загрузились: ') + why(sErr));
+    dsStatus(parts.join(' · ') + (k && k.count ? ' · ' + dsPerWord() + ' ' + k.count + ' ' + dsPl(k.count, 'работа', 'работы', 'работ') : ''), gErr || sErr ? 'err' : stopped ? '' : 'ok');
   }
   // «В планировщик»: лучшие часы — в «Время с … до …» (режим «С интервалом») или списком (режим «По времени»)
   function dsUseBest() {
     const b = dsState.best;
     if (!b) return;
     if (schRunning) { dsStatus('Сначала остановите планировщик', 'err'); return; }
-    const hrs = [...Array(b.width).keys()].map((k) => (b.from + k) % 24), last = hrs[hrs.length - 1];
+    const hrs = [...Array(b.width).keys()].map((q) => (b.from + q) % 24), last = hrs[hrs.length - 1];
     let msg;
     if (sch.mode === 'slots') {
       sch.times = hrs.map((x) => pad2(x) + ':00');
       msg = 'В планировщике теперь времена ' + hrs.map((x) => fmt12(x, 0)).join(', ');
     } else {
       sch.win = true; sch.winFrom = pad2(b.from) + ':00'; sch.winTo = pad2(last) + ':' + (sch.unit === 'min' ? '59' : '00');
-      msg = 'В планировщике теперь часы с ' + fmt12(b.from, 0) + ' до ' + fmt12(last, sch.unit === 'min' ? 59 : 0)
-        + (sch.mode === 'rino' ? ' — они работают в режиме «С интервалом»' : '');
+      msg = 'В планировщике теперь часы с ' + fmt12(b.from, 0) + ' до ' + fmt12(last, sch.unit === 'min' ? 59 : 0) + (sch.mode === 'rino' ? ' — они работают в режиме «С интервалом»' : '');
     }
     schSave();
     try { if (schState.sync) schState.sync(); else if (schState.render) schState.render(); } catch (e) { /* панель ещё не построена — настройки уже сохранены */ }
@@ -9497,11 +10260,10 @@
     dsPaint();
     requestAnimationFrame(() => { cardAvoid(dsCard); cardClampSoon(dsCard); });
     if (dsState.busy) return;
-    const d = dsMine();
-    if (!d) dsStatus('');
-    else dsStatus(Date.now() - d.at > 12 * 3600000 ? 'Статистика собрана ' + dsAgo(d.at) + ' — нажмите «Обновить», чтобы освежить цифры' : '');
+    const d = dsLoad(aiMe());
+    dsStatus(d && Date.now() - d.at > 12 * 3600000 ? 'Статистика собрана ' + dsAgo(d.at) + ' — нажмите «Обновить», чтобы освежить цифры' : '');
   }
-  function dsClose() { if (!dsCard) return; cardHide(dsCard); cardRestorePanel(dsCard); }
+  function dsClose() { if (!dsCard) return; dsPopClose(); dsTipHide(); cardHide(dsCard); cardRestorePanel(dsCard); }
   function dsInit() {
     if (dsCard || !aiSh) return;
     addCss(aiSh, scaleRadii(DS_CSS));
@@ -9509,14 +10271,89 @@
     tpl.innerHTML = tH(DS_HTML);
     aiSh.appendChild(tpl.content);
     dsCard = dsQ('#dsCard');
-    dsQ('#dsGo').onclick = dsRun;
+    dsQ('#dsGo').onclick = () => dsRun(false);
     dsQ('#dsPer').onclick = (e) => {
-      const b = e.target.closest('[data-v]'); if (!b) return;
-      dsPer = b.dataset.v; GM_setValue('daStatsPer', dsPer); dsPaint();
+      const b = e.target.closest('[data-p]');
+      if (!b) return;
+      if (b.dataset.p === 'custom') { dsPopOpen(b); return; }
+      dsPopClose();
+      if (b.dataset.p !== dsPer.preset) dsSetPer({ preset: b.dataset.p });
     };
-    dsQ('#dsBody').onclick = (e) => { if (e.target.closest('#dsUse')) dsUseBest(); };
+    dsQ('#dsCover').onclick = (e) => { if (e.target.closest('#dsMore')) dsRun(true); };
+    dsQ('#dsTabs').onclick = (e) => {
+      const b = e.target.closest('[data-t]');
+      if (!b || b.dataset.t === dsState.tab) return;
+      dsState.tab = b.dataset.t; GM_setValue('daStatsTab', dsState.tab); dsTipHide(); dsPaintBody();
+    };
+    const body = dsQ('#dsBody');
+    body.onclick = (e) => {
+      if (e.target.closest('#dsUse')) { dsUseBest(); return; }
+      const m = e.target.closest('#dsMetric [data-m]');
+      if (m && dsState.k) {
+        dsState.metric = m.dataset.m;
+        body.querySelectorAll('#dsMetric [data-m]').forEach((x) => x.setAttribute('aria-pressed', String(x === m)));
+        const box = body.querySelector('#dsArea');
+        box.innerHTML = tH(dsArea(dsState.k.series, dsState.metric, Math.max(240, (body.clientWidth || 520) - 24)));
+      }
+    };
+    // наведение на график: вертикальная линия, точка и подсказка
+    body.addEventListener('pointermove', (e) => {
+      const box = e.target.closest && e.target.closest('#dsArea'), A = dsState.area;
+      if (!box || !A) return;
+      const svg = box.querySelector('svg');
+      if (!svg) return;
+      const r = svg.getBoundingClientRect(), sx = r.width / A.w, x = (e.clientX - r.left) / sx, n = A.P.length;
+      const i = n === 1 ? 0 : Math.max(0, Math.min(n - 1, Math.round((x - A.L) / A.iw * (n - 1)))), [px, py] = A.P[i], b = A.B[i];
+      const ln = svg.querySelector('.x'), dot = svg.querySelector('.dot');
+      ln.setAttribute('x1', px); ln.setAttribute('x2', px); ln.style.opacity = '1';
+      dot.setAttribute('cx', px); dot.setAttribute('cy', py); dot.style.opacity = '1';
+      dsTipShow([dsBLab(b, A.unit), b.n + ' ' + dsPl(b.n, 'работа', 'работы', 'работ') + (b.n ? ' · ★ ' + dsN(b.f) + ' · 👁 ' + dsN(b.v) : ''), b.sn ? '💵 ' + b.sn + ' ' + dsPl(b.sn, 'продажа', 'продажи', 'продаж') + ' · ' + dsMoney(b.s) : ''].filter(Boolean),
+        r.left + px * sx, r.top + py * sx);
+    });
+    body.addEventListener('pointerleave', () => {
+      const svg = body.querySelector('#dsArea svg');
+      if (svg) { svg.querySelector('.x').style.opacity = '0'; svg.querySelector('.dot').style.opacity = '0'; }
+      dsTipHide();
+    });
+    // подсказки у столбиков, тем и плиток + объём: плитки чуть поворачиваются за курсором
+    dsCard.addEventListener('pointerover', (e) => {
+      const el = e.target.closest && e.target.closest('[data-tip]');
+      if (!el || el.closest('#dsArea')) return;
+      const r = el.getBoundingClientRect();
+      dsTipShow(el.dataset.tip.split('\n'), r.left + r.width / 2, r.top);
+    });
+    dsCard.addEventListener('pointerout', (e) => {
+      const el = e.target.closest && e.target.closest('[data-tip]');
+      if (el && !el.contains(e.relatedTarget)) dsTipHide();
+    });
+    dsCard.addEventListener('pointermove', (e) => {
+      if (dsCalm()) return;
+      const el = e.target.closest && e.target.closest('.ds-tilt');
+      if (dsState.tilt && dsState.tilt !== el) { dsState.tilt.style.removeProperty('--rx'); dsState.tilt.style.removeProperty('--ry'); }
+      dsState.tilt = el;
+      if (!el) return;
+      const r = el.getBoundingClientRect(), qx = (e.clientX - r.left) / r.width, qy = (e.clientY - r.top) / r.height;
+      el.style.setProperty('--rx', ((0.5 - qy) * 9).toFixed(2) + 'deg'); el.style.setProperty('--ry', ((qx - 0.5) * 11).toFixed(2) + 'deg');
+      el.style.setProperty('--mx', Math.round(qx * 100) + '%'); el.style.setProperty('--my', Math.round(qy * 100) + '%');
+    });
+    dsCard.addEventListener('pointerleave', () => { if (dsState.tilt) { dsState.tilt.style.removeProperty('--rx'); dsState.tilt.style.removeProperty('--ry'); dsState.tilt = null; } dsTipHide(); });
+    // календарь: концы периода, клик мимо — закрыть
+    dsQ('#dsPop').querySelectorAll('.dc-end').forEach((b) => {
+      b.onclick = () => { const S = dsState.cal; if (!S) return; S.pick = b.dataset.end; S.hover = ''; const dd = dsParseD(S[S.pick]); S.month = new Date(dd.getFullYear(), dd.getMonth(), 1); S.view = 'days'; dsPopPaint(); };
+    });
+    dsCard.addEventListener('pointerdown', (e) => {
+      if (!dsState.cal) return;
+      const path = e.composedPath();
+      if (!path.includes(dsQ('#dsPop')) && !path.some((n) => n.dataset && n.dataset.p === 'custom')) dsPopClose();
+    });
+    document.addEventListener('pointerdown', (e) => { if (dsState.cal && !e.composedPath().includes(dsCard)) dsPopClose(); }, true);
+    dsQ('#dsScroll').addEventListener('scroll', () => { dsPopClose(); dsTipHide(); }, { passive: true });
     dsQ('#dsClose').onclick = dsClose;
-    dsCard.addEventListener('keydown', (e) => { if (e.key === 'Escape') { dsClose(); e.stopPropagation(); } });
+    dsCard.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      if (dsState.cal) dsPopClose(); else dsClose();
+    });
     cardChrome(dsCard, dsQ('#dsHead'), dsQ('#dsMin'));
   }
 
