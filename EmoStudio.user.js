@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.16
+// @version      1.15.17
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1220,7 +1220,7 @@
   // 21:40, 22:40, 23:40… (шаг 1 ч 15 мин — 21:40, 22:55…). Сегодня уже прошедшие шаги этой сетки пропускаются,
   // поэтому время остаётся на той же сетке. «Время» выключено или шаг в днях — с ближайших 5 минут (или с выбранного дня).
   function startMs(s) {
-    const tz = s.tz, lim = Date.now() + SCH_LEAD, every = Math.max(1, s.every | 0);
+    const tz = s.tz, lim = Date.now() + 45000, every = Math.max(1, s.every | 0);
     if (!s.win || s.unit === 'day') return Math.max(s.unit === 'min' && 60 % every === 0 ? nextMinMs(tz, every) : next5Ms(tz), startRaw(s));
     const stepMin = every * (s.unit === 'min' ? 1 : 60);
     const w0 = pT(s.winFrom) || [0, 0], w1 = pT(s.winTo) || [23, 0];
@@ -1802,6 +1802,15 @@
   const MONTHS_FULL = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
   // (в патче эта константа называлась MONTHS_RU — переименована, т.к. MONTHS_RU уже объявлена выше в sched-core)
   const MONTHS_RU_STEM = ['янв', 'фев', 'мар', 'апр', 'ма', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
+  // в поле даты уже стоит нужный день? «December 4, 2026», «Dec 4, 2026», «4 December 2026», «12/04/2026», «04.12.2026», «2026-12-04»
+  function dateShows(el, p) {
+    if (!el) return false;
+    const t = ((/^(input|textarea)$/i.test(el.tagName) ? el.value || '' : '') + ' ' + normTxt(el)).toLowerCase().replace(/\s+/g, ' ');
+    const full = MONTHS_FULL[p.mo - 1], sh3 = full.slice(0, 3), d = String(p.d), y = String(p.y), dd = pad2(p.d), mm = pad2(p.mo);
+    if (new RegExp('\\b(' + full + '|' + sh3 + ')\\.?\\s+0?' + d + '(st|nd|rd|th)?\\b,?\\s+' + y).test(t)) return true;
+    if (new RegExp('\\b0?' + d + '\\s+(' + full + '|' + sh3 + ')\\.?,?\\s+' + y).test(t)) return true;
+    return [mm + '/' + dd + '/' + y, p.mo + '/' + d + '/' + y, dd + '.' + mm + '.' + y, y + '-' + mm + '-' + dd, dd + '/' + mm + '/' + y].some((x) => t.includes(x));
+  }
   const PLACEHOLDER_RE = /^(select|choose|pick)\b|^выбер|^обер/i; // «Select date», «Select time»…
   const ownText = (e) => { let t = ''; for (const n of e.childNodes) if (n.nodeType === 3) t += n.nodeValue; return t.replace(/\s+/g, ' ').trim(); };
 
@@ -2013,8 +2022,10 @@
       const up = cell.closest('button,[role="option"],[role="gridcell"],[role="button"],td,[tabindex]');
       return { cell, target: up && c.box.contains(up) ? up : cell };
     };
-    const applied = () => !trigger.isConnected || (hasPh ? !PLACEHOLDER_RE.test(normTxt(trigger)) : !calFind());
-    let okDate = false;
+    // день выбран, когда в поле даты стоит нужное число. Новый календарь DA после выбора дня не закрывается —
+    // раньше скрипт ждал закрытия, решал «не выбрался» и жал по числу ещё раз, а повторный клик снимал выбор
+    const applied = () => !trigger.isConnected || dateShows(trigger, p) || (hasPh ? !PLACEHOLDER_RE.test(normTxt(trigger)) : !calFind());
+    let okDate = dateShows(trigger, p); // нужный день уже стоит — по числу не жмём
     for (let a = 0; a < 3 && !okDate; a++) {
       let t = findCell(await calSettle(1500));
       if (!t) {
@@ -2030,7 +2041,14 @@
       okDate = !!(await schWait(applied, 2200));
     }
     if (!okDate) return { ok: false, reason: 'День ' + want + ' не выбрался: клик по числу не подействовал' };
-    await schWait(() => !calFind(), 1500);
+    await schWait(() => !calFind(), 1200);
+    // календарь остался открытым — закрываем нажатием по подписи окна (Esc закрыл бы всё окно)
+    for (let k = 0; k < 2 && calFind(); k++) {
+      const hd = findLeaf(/^publish at/i, [document]) || findLeaf(/^schedule (\d+ )?(drafts?|deviations?)$/i, [document]);
+      if (!hd) break;
+      schPress(hd);
+      await schWait(() => !calFind(), 1000);
+    }
     await sleep(250);
     return { ok: true };
   }
@@ -2539,7 +2557,7 @@
           const at = rino ? rp.plan[0] : plan[i];
           for (let a = 0; el && a < 3 && schRunning; a++) {
             schState.prog = (tried + 1) + (left !== Infinity ? '/' + (tried + left) : ''); paintTitle();
-            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (off + i + 1) + ' из ' + (off + n) + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + ')' : ''), 'run');
+            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (off + i + 1) + ' из ' + (off + n) + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + (res && res.reason ? ' — было: ' + res.reason.slice(0, 90) : '') + ')' : ''), 'run');
             setProgress(i / n);
             if (rino && schState.rinoMark) schState.rinoMark(ri, 'now');
             res = await schOne(el, at);
