@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.19
+// @version      1.15.20
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1564,6 +1564,11 @@
     }
     return null;
   }
+  // подпись окна планирования: клик по ней закрывает открытые списки и календарь, не трогая само окно
+  function schHeadLeaf() {
+    const m = findModal(), roots = [m || document];
+    return findLeaf(/^publish at/i, roots) || findLeaf(/^schedule (\d+ )?(drafts?|deviations?)$/i, roots);
+  }
   // сколько картинок выделено в Студии («1 Selected»); -1 — надписи нет
   function selCount() {
     const l = findLeaf(/^\d+\s+selected$/i, [document]);
@@ -1859,9 +1864,9 @@
     for (const e of document.querySelectorAll('*')) {
       if (e.children.length || inHost(e)) continue;
       const t = (e.textContent || '').trim();
-      if (!/^\d{1,2}$/.test(t) || +t < 1 || +t > 31 || !schVisible(e)) continue;
+      if (!/^\d{1,2}$/.test(t) || +t < 1 || +t > 31) continue;
       const r = e.getBoundingClientRect();
-      if (r.width > 90 || r.height > 90) continue;
+      if (r.width <= 2 || r.height <= 2 || r.width > 90 || r.height > 90 || !schVisible(e)) continue;
       const top = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
       if (top && !(e.contains(top) || top.contains(e))) continue; // число лежит под затемнением окна — это не календарь
       leafs.push(e);
@@ -2044,15 +2049,21 @@
       okDate = !!(await schWait(applied, 2200));
     }
     if (!okDate) return { ok: false, reason: 'День ' + want + ' не выбрался: клик по числу не подействовал' };
-    await schWait(() => !calFind(), dateShows(trigger, p) ? 250 : 1200);
-    // календарь остался открытым — закрываем нажатием по подписи окна (Esc закрыл бы всё окно)
-    for (let k = 0; k < 2 && calFind(); k++) {
-      const hd = findLeaf(/^publish at/i, [document]) || findLeaf(/^schedule (\d+ )?(drafts?|deviations?)$/i, [document]);
-      if (!hd) break;
-      schPress(hd);
-      await schWait(() => !calFind(), 1000);
+    // нужный день в поле — сразу дальше. Календарь, если остался открытым, закрываем одним нажатием
+    // по подписи окна (Esc закрыл бы всё окно) и не ждём: его закроет и клик по полю времени, а поле
+    // времени заполняется и при открытом календаре
+    if (dateShows(trigger, p)) {
+      const hd = schHeadLeaf();
+      if (hd) schPress(hd);
+      await sleep(60);
+      return { ok: true };
     }
-    await sleep(250);
+    // старый календарь (по полю даты не понять) — день выбран, когда календарь закрылся
+    await schWait(() => !calFind(), 1200);
+    if (calFind()) {
+      const hd = schHeadLeaf();
+      if (hd) { schPress(hd); await schWait(() => !calFind(), 600); }
+    }
     return { ok: true };
   }
 
@@ -2082,14 +2093,15 @@
   function timeOpts(trigger) {
     let items = [];
     const take = (e, txt) => {
-      if (inHost(e) || trigger.contains(e) || e.contains(trigger) || !schVisible(e)) return;
+      if (!txt || txt.length > 14) return;
+      const min = parseClockStrict(txt);
+      if (min == null || inHost(e) || trigger.contains(e) || e.contains(trigger) || !schVisible(e)) return;
       // в виде «списком» на странице за окном есть свои «12:00 PM» — берём только то, что реально видно сверху (не закрыто окном)
       const rc = e.getBoundingClientRect(), top = document.elementFromPoint(rc.left + rc.width / 2, rc.top + rc.height / 2);
       if (!top || !(e.contains(top) || top.contains(e))) return;
-      const min = parseClockStrict(txt);
-      if (min != null) items.push({ el: e, min });
+      items.push({ el: e, min });
     };
-    document.querySelectorAll('[role="option"],[role="menuitem"],li').forEach((e) => take(e, normTxt(e)));
+    document.querySelectorAll('[role="option"],[role="menuitem"],li').forEach((e) => { if ((e.textContent || '').length <= 40) take(e, normTxt(e)); });
     if (items.length < 3) {
       items = [];
       for (const e of document.querySelectorAll('*')) { if (!e.children.length) take(e, (e.textContent || '').trim()); }
@@ -2165,7 +2177,7 @@
     const readT = () => { const i = inp(); return parseClockStrict(i && i.value ? i.value : normTxt(tEl)); };
     const closeList = async () => {
       if (!timeOpts(tEl)) return;
-      const t = findLeaf(/^publish at/i, [document]);       // клик по подписи окна закрывает список, не трогая окно
+      const t = schHeadLeaf();                               // клик по подписи окна закрывает список, не трогая окно
       if (t) schPress(t);
       await schWait(() => !timeOpts(tEl), 1200);
     };
@@ -2176,16 +2188,16 @@
     if (i && !i.readOnly && !i.disabled) {
       for (let a = 0; a < 2; a++) {
         schPress(i); try { i.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
-        await sleep(a ? 250 : 150);
+        await sleep(a ? 250 : 90);
         try { i.select(); } catch (e) { /* ignore */ }
         let ok = false;
         try { ok = document.execCommand('insertText', false, txt); } catch (e) { /* ignore */ }
         if (!ok || (i.value || '').trim() !== txt) schSetValue(i, txt);
-        await sleep(a ? 250 : 150);
+        await sleep(a ? 250 : 120);
         if (a === 1 || alt) { schKey(i, 'Enter'); await sleep(350); }
         await closeList();
         try { i.blur(); } catch (e) { /* ignore */ }
-        await sleep(a ? 400 : 250);
+        await sleep(a ? 400 : 200);
         if (readT() === want) return { ok: true, min: want };
       }
     }
@@ -2335,7 +2347,7 @@
         const r = await schPickDate(dEl, p);
         if (!r.ok) return r;
       }
-      await sleep(250);
+      await sleep(isTextInput(dEl) ? 250 : 40);
       const tEl = await schWait(() => resolveT('time', dEl), 3500);
       if (!tEl) return { ok: false, reason: 'Не нашёл поле времени' };
       tElRef = tEl;
@@ -2352,7 +2364,7 @@
         rounded = !!r.rounded; if (r.min != null) gotMin = r.min;
       }
     }
-    await sleep(350);
+    await sleep(150);
     const saveBtn = () => { const b = resolveT('confirm', opener); return b && !isOff(b) ? b : null; };
     let cf = await schWait(saveBtn, 2500);
     // Save серый (поле времени красное) — время не встало: вводим ещё раз, с Enter
