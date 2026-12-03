@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.15
+// @version      1.15.16
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1210,8 +1210,32 @@
     const w = s.win ? (pT(s.winFrom) || [0, 0]) : [0, 0];
     return d ? toUtc(d[0], d[1], d[2], w[0], w[1], s.tz) : 0;
   }
-  // Старт расписания: выбранное время, но не раньше ближайшего целого часа (прошлое DA не примет)
-  const startMs = (s) => Math.max(s.unit === 'min' ? nextMinMs(s.tz, s.every) : nextHourMs(s.tz), startRaw(s));
+  // Ближайшие 5 минут: 21:01 → 21:05 (DA теперь принимает любые минуты — целый час больше не нужен)
+  function next5Ms(tz) {
+    const e = partsIn(Date.now() + SCH_LEAD, tz);
+    return toUtc(e.y, e.mo, e.d, 0, Math.ceil((e.h * 60 + e.mi + (e.s ? 1 : 0)) / 5) * 5, tz);
+  }
+  // Старт «С интервалом». Раньше DA ставил только целые часы, и старт округлялся до ближайшего часа:
+  // «с 21:40» превращалось в 22:00, и всё расписание сбивалось. Теперь отсчёт идёт ровно от «с»:
+  // 21:40, 22:40, 23:40… (шаг 1 ч 15 мин — 21:40, 22:55…). Сегодня уже прошедшие шаги этой сетки пропускаются,
+  // поэтому время остаётся на той же сетке. «Время» выключено или шаг в днях — с ближайших 5 минут (или с выбранного дня).
+  function startMs(s) {
+    const tz = s.tz, lim = Date.now() + SCH_LEAD, every = Math.max(1, s.every | 0);
+    if (!s.win || s.unit === 'day') return Math.max(s.unit === 'min' && 60 % every === 0 ? nextMinMs(tz, every) : next5Ms(tz), startRaw(s));
+    const stepMin = every * (s.unit === 'min' ? 1 : 60);
+    const w0 = pT(s.winFrom) || [0, 0], w1 = pT(s.winTo) || [23, 0];
+    const wf = w0[0] * 60 + w0[1], wt = w1[0] * 60 + w1[1], len = (wt - wf + 1440) % 1440;
+    const d = pD(s.intDay), t = partsIn(lim, tz), base = d || [t.y, t.mo, t.d];
+    // промежуток через полночь (9 PM – 7 AM): сейчас 2 AM — это ещё вчерашний промежуток
+    for (let k = !d && wf > wt ? -1 : 0; k < 400; k++) {
+      const ws = toUtc(base[0], base[1], base[2] + k, w0[0], w0[1], tz);
+      for (let j = 0; j * stepMin <= len; j++) {
+        const ms = ws + j * stepMin * 60000;
+        if (ms >= lim) return ms;
+      }
+    }
+    return next5Ms(tz);
+  }
   // Строит расписание: массив из n моментов (мс), начиная с ближайшего целого часа (или со своего старта).
   // taken — Map(номер часа → сколько картинок там уже стоит): эти часы пропускаются.
   // дата вкладки RinoAkuma: выбранная или завтра
@@ -1545,20 +1569,91 @@
     const l = findLeaf(/^\d+\s+selected$/i, [document]);
     return l ? parseInt(l.textContent, 10) : -1;
   }
-  async function schClearSel() {
-    for (let k = 0; k < 3; k++) {
-      if (selCount() <= 0) return true;
-      const lab = findLeaf(/^\d+\s+selected$/i, [document]);
-      const cards = listCards();
-      let cb = null;
-      for (let a = lab, i = 0; a && i < 5 && !cb; i++, a = a.parentElement) {
-        cb = [...a.querySelectorAll('input[type="checkbox"],[role="checkbox"],[class*="heckbox"]')].find((e) => schVisible(e) && !cards.some((c) => c.contains(e)));
-      }
-      if (!cb) return false;
-      schPress(cb);
-      await sleep(700);
-    }
+  // ---- снять выделение: все способы по очереди, после каждого — проверка по надписи «N Selected» ----
+  let schLastKey = ''; // последняя поставленная картинка — её выделение снимаем в первую очередь
+  let schSelStuck = false; // после Save не снялось ничем — следующей картинке сразу обновляем страницу
+  const SEL_CB = 'input[type="checkbox"],[role="checkbox"],[aria-checked],[class*="heckbox" i]';
+  const isChk = (el) => !!el && (el.checked === true || el.indeterminate === true || /^(true|mixed)$/.test(el.getAttribute('aria-checked') || '')
+    || el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true' || el.getAttribute('aria-pressed') === 'true');
+  // такие кнопки рядом с «1 Selected» не трогаем ни при каких условиях (Submit опубликует, Delete удалит…)
+  const SEL_DANGER_RE = /submit|publish|delete|remove|trash|archive|edit|schedul|label|move|download|share|more|option|опубл|удал|измен|заплан|перемест|ещё|еще/i;
+  const SEL_CLEAR_RE = /^(clear|clear all|clear selection|deselect|deselect all|unselect|unselect all|select none|cancel selection|снять выделение|снять выбор|сбросить выбор|отменить выбор)$/i;
+  const SEL_X_RE = /\b(clear|deselect|unselect|close selection|dismiss selection)\b|снять/i;
+  const selSafe = (e) => !SEL_DANGER_RE.test(normTxt(e) + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || ''));
+  // нажать и дождаться, что число выделенных изменилось. Общий квадратик сначала выделяет всё — тогда жмём ещё раз;
+  // число выросло от квадратика картинки (она не была выделена) — тоже жмём ещё раз, возвращая как было
+  async function selPress(el) {
+    const before = selCount();
+    if (before <= 0) return true;
+    if (!el || !el.isConnected) return false;
+    schPress(el.tagName === 'LABEL' && el.control ? el.control : el);
+    await schWait(() => selCount() !== before, 1600);
+    const now = selCount();
+    if (now > before) { schPress(el.tagName === 'LABEL' && el.control ? el.control : el); await schWait(() => selCount() < now, 1600); }
+    if (findModal()) await schCloseModal(); // вдруг открылось окно — закрываем, ничего не сохраняя
     return selCount() <= 0;
+  }
+  async function schClearSel(hintKey) {
+    const gone = () => selCount() <= 0;
+    for (let round = 0; round < 2 && !gone(); round++) {
+      // 1) картинки, у которых квадратик отмечен
+      for (const c of listCards()) {
+        if (gone()) return true;
+        const cb = [...c.querySelectorAll(SEL_CB)].find(isChk);
+        if (cb) { hoverCard(c); await selPress(cb); }
+      }
+      if (gone()) return true;
+      // 2) последняя поставленная картинка — по ключу (если у квадратика нет отметки «checked»)
+      const k = hintKey || schLastKey;
+      const c = k ? listCards().find((x) => cardKey(x) === k) : null;
+      if (c) {
+        c.scrollIntoView({ block: 'center' }); hoverCard(c); await sleep(300);
+        const cb = cardCheck(c);
+        if (cb && await selPress(cb)) return true;
+      }
+      // 3) общий квадратик и «очистить» у надписи «N Selected»
+      const lab = findLeaf(/^\d+\s+selected$/i, [document]);
+      if (lab) {
+        const cards = listCards(), lr = lab.getBoundingClientRect(), seen = new Set(), cands = [];
+        const add = (e) => {
+          if (!e || seen.has(e) || e === lab || e.contains(lab) || inHost(e) || cards.some((x) => x.contains(e)) || !selSafe(e)) return;
+          seen.add(e); cands.push(e);
+        };
+        for (let a = lab.parentElement, i = 0; a && a !== document.body && i < 6; i++, a = a.parentElement) {
+          a.querySelectorAll(SEL_CB).forEach(add);
+          a.querySelectorAll('button,[role="button"],[role="menuitem"],a,[tabindex]').forEach((e) => {
+            if (SEL_CLEAR_RE.test(normTxt(e)) || SEL_X_RE.test((e.getAttribute('aria-label') || '') + ' ' + (e.getAttribute('title') || ''))) add(e);
+          });
+          // свой квадратик без роли: маленький квадрат слева от надписи, в той же строке, без текста
+          a.querySelectorAll('*').forEach((e) => {
+            if (e.children.length > 3 || normTxt(e)) return;
+            const r = e.getBoundingClientRect();
+            if (r.width < 12 || r.width > 40 || Math.abs(r.width - r.height) > 6) return;
+            if (r.right > lr.left + 2 || lr.left - r.right > 70 || Math.abs((r.top + r.bottom) / 2 - (lr.top + lr.bottom) / 2) > 14) return;
+            add(e.closest('button,[role="button"],label,[tabindex]') || e);
+          });
+          if (cands.length && i >= 2) break;
+        }
+        for (const e of cands) if (await selPress(e)) return true;
+        // надпись «N Selected» сама может открывать меню со «снять выделение»
+        const lb = lab.closest('button,[role="button"],[aria-haspopup]');
+        if (!gone() && (!lb || selSafe(lb))) {
+          schPress(lb || lab);
+          await sleep(500);
+          const mi = [...document.querySelectorAll('button,[role="button"],[role="menuitem"],[role="option"],li,a')]
+            .find((e) => !inHost(e) && schVisible(e) && SEL_CLEAR_RE.test(normTxt(e)));
+          if (mi && await selPress(mi)) return true;
+          if (findModal()) await schCloseModal();
+        }
+      }
+      // 4) Esc — во многих списках снимает выделение
+      if (!gone()) {
+        schKey(document.body, 'Escape');
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }));
+        await schWait(gone, 600);
+      }
+    }
+    return gone();
   }
 
   // Эвристики на случай, если мастер полей не проходили
@@ -2149,12 +2244,15 @@
   // после «Save» снимаем выделение с картинки — иначе следующая добавится к ней в одну пачку
   async function schDeselect(card, key, tracked) {
     const gone = () => selCount() <= 0;
+    schLastKey = key || '';
     await sleep(350);
+    if (tracked) await schWait(gone, 900); // DA иногда снимает выделение сам
     if (tracked && gone()) return;
     const c = card.isConnected ? card : ((key && listCards().find((x) => cardKey(x) === key)) || null);
+    if (c) { hoverCard(c); await sleep(250); }
     const t = c ? cardCheck(c) : null;
-    if (t) { schPress(t); if (tracked) await schWait(gone, 1500); else await sleep(400); }
-    if (tracked && !gone()) await schClearSel();
+    if (t) { if (tracked) await selPress(t); else { schPress(t); await sleep(400); } }
+    if (tracked && !gone()) schSelStuck = !(await schClearSel(key));
   }
 
   // ---------- одна картинка: выделить → Schedule → дата → время → Save → снять выделение ----------
@@ -2162,7 +2260,11 @@
     const mark = net.seq, key = cardKey(card);
     card.scrollIntoView({ block: 'center' });
     await sleep(400);
-    if (selCount() > 0 && !(await schClearSel())) return { ok: false, reason: 'Не смог снять выделение с картинок — снимите вручную' };
+    if (selCount() > 0) {
+      const stuck = schSelStuck;
+      schSelStuck = false;
+      if (stuck || !(await schClearSel())) return { ok: false, reload: true, reason: 'Не смог снять выделение с картинок' };
+    }
     if (!card.isConnected) {
       const c2 = key ? listCards().find((c) => cardKey(c) === key) : null;
       if (!c2) return { ok: false, reason: 'Картинка пропала из списка' };
@@ -2183,7 +2285,7 @@
     const ready = await schWait(() => resolveT('date') || sBtn(), 5000);
     if (!ready) return { ok: false, reason: 'Кнопка Schedule не появилась — картинка не выделилась?' };
     const tracked = selCount() >= 0;
-    if (selCount() > 1) { await schClearSel(); return { ok: false, reason: 'Выделено больше одной картинки' }; }
+    if (selCount() > 1) { const cl = await schClearSel(); return { ok: false, reload: !cl, reason: 'Выделено больше одной картинки' }; }
     let dEl = resolveT('date');
     let opener = null;
     if (!dEl) {
@@ -2409,6 +2511,9 @@
     let left = rs.left != null ? (rs.left < 0 ? Infinity : rs.left)
       : Math.min(limit || Infinity, rino || oneDay ? rinoFree() : Infinity, sch.count > 0 && !rino ? sch.count : Infinity);
     let streak = 0, lastWhy = '', pageFail = false;
+    // после обновления страницы: что уже поставили на этой странице и сколько раз подряд обновляли
+    const doneKeys = new Set(rs.done || []);
+    let rl = rs.rl || 0;
     for (;;) {
       status('Загружаю список картинок…' + (page > 1 ? ' (страница ' + page + ')' : ''), 'run');
       const cards = await schCollect();
@@ -2417,7 +2522,7 @@
         if (page === 1) return schStop('Не вижу черновиков. «Дополнительно» → «Показать поля» — покажите, где картинка', 'err');
         break;
       }
-      const todo = pickCards(cards, true, pos), retried = new Set();
+      const todo = pickCards(cards, true, pos).filter((c) => !doneKeys.has(cardKey(c))), retried = new Set(), off = doneKeys.size;
       let n = Math.min(todo.length, left);
       if (n) {
         const { plan } = buildPlan(n, sch, takenMap(pageBooked(cards)));
@@ -2434,21 +2539,35 @@
           const at = rino ? rp.plan[0] : plan[i];
           for (let a = 0; el && a < 3 && schRunning; a++) {
             schState.prog = (tried + 1) + (left !== Infinity ? '/' + (tried + left) : ''); paintTitle();
-            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (i + 1) + ' из ' + n + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + ')' : ''), 'run');
+            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (off + i + 1) + ' из ' + (off + n) + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + ')' : ''), 'run');
             setProgress(i / n);
             if (rino && schState.rinoMark) schState.rinoMark(ri, 'now');
             res = await schOne(el, at);
             if (res.ok) break;
             await schCloseModal();
-            if (res.hard) break; // DA не принял ни это время, ни до часа позже — повтор ничего не даст
+            if (res.hard || res.reload) break; // DA не принял ни это время, ни до часа позже — повтор ничего не даст
             if (a < 2 && schRunning) await sleep(4000 * (a + 1));
           }
           if (!schRunning) break;
+          // выделение не снимается ничем — обновляем страницу (после неё DA выделение забывает) и продолжаем с этой же картинки
+          if (res && res.reload) {
+            if (rl < 3 && (page === 1 || /[?&](page|offset|cursor)=/i.test(location.search))) {
+              GM_setValue('schResume', JSON.stringify({ ts: Date.now(), pos, page, ok, failed, rounded: roundedN, tried, left: left === Infinity ? -1 : left, done: [...doneKeys], rl: rl + 1 }));
+              status('Выделение не снимается — обновляю страницу и продолжаю с картинки ' + (i + 1) + '…', 'run');
+              setProgress(null);
+              await sleep(800);
+              location.reload();
+              await sleep(20000);
+              return;
+            }
+            res.reason += rl ? ' даже после обновления страницы — снимите выделение вручную' : ' — снимите выделение вручную';
+          }
           if (rino && schState.rinoMark) schState.rinoMark(ri, res && res.ok ? '' : 'err'); // не вышло — это время достанется следующей картинке
           tried++;
           if (!rino || (res && res.ok)) left--; // RinoAkuma: неудача время не тратит
           if (res && res.ok) {
-            ok++; streak = 0; if (res.rounded) roundedN++;
+            ok++; streak = 0; rl = 0; if (res.rounded) roundedN++;
+            if (key) doneKeys.add(key);
             if (retried.has(key)) failed--; // со второго захода получилось
             if (res.at) { sch.booked.push(res.at); schSave(); if (schState.render) schState.render(); }
           }
@@ -2478,7 +2597,7 @@
       GM_setValue('schResume', '');
       if (!schRunning) return;
       if (!moved) { pageFail = true; break; }
-      page++;
+      page++; doneKeys.clear();
       await sleep(1200);
     }
     // кнопка «дальше» есть, но сетка не сменилась — обычно это последняя страница
@@ -2660,6 +2779,79 @@
     paint();
     return { btn, set: (v) => { cur = v; paint(); } };
   }
+  // «21:40», «2140», «9:40 PM», «9pm», «21.40» → минуты от полуночи; непонятное — null
+  function parseUserTime(str) {
+    const m = /^(\d{1,2})(?:\s*[:.\-]?\s*(\d{2}))?\s*(am|pm|a|p)?\.?\s*(?:m\.?)?$/i.exec(String(str || '').trim());
+    if (!m) return null;
+    let h = +m[1];
+    const mi = +(m[2] || 0), ap = (m[3] || '').toLowerCase();
+    if (mi > 59) return null;
+    if (ap) { if (h < 1 || h > 12) return null; h = (h % 12) + (ap[0] === 'p' ? 12 : 0); } else if (h > 23) return null;
+    return h * 60 + mi;
+  }
+  // поле времени: впишите любое (21:40, 9:40 PM) или выберите из списка с шагом 15 минут
+  function timeCombo(value, onPick, label) {
+    const box = document.createElement('span'); box.className = 'cs tcb';
+    box.setAttribute('aria-expanded', 'false');
+    const inp = document.createElement('input');
+    inp.type = 'text'; inp.className = 'tci'; inp.spellcheck = false; inp.autocomplete = 'off';
+    inp.setAttribute('aria-label', label || 'Время'); inp.setAttribute('aria-haspopup', 'listbox');
+    inp.title = 'Впишите любое время (21:40 или 9:40 PM) или выберите из списка';
+    box.appendChild(inp);
+    let cur = value || '18:00';
+    const show = () => { const t = pT(cur); inp.value = t ? fmt12(t[0], t[1]) : ''; box.classList.remove('bad'); };
+    const setV = (v, fire) => { const ch = v !== cur; cur = v; show(); if (ch && fire) onPick(v); };
+    const commit = () => { const m = parseUserTime(inp.value); if (m == null) { show(); return; } setV(pad2(Math.floor(m / 60)) + ':' + pad2(m % 60), true); };
+    const mine = () => !!csOpen && csOpen.btn === box;
+    const open = () => {
+      if (mine()) return;
+      csClose();
+      const pop = document.createElement('div'); pop.className = 'pop'; pop.setAttribute('role', 'listbox');
+      const t = pT(cur), cm = t ? t[0] * 60 + t[1] : 0;
+      let near = null;
+      for (let i = 0; i < 96; i++) {
+        const h = Math.floor(i / 4), mi = (i % 4) * 15, v = pad2(h) + ':' + pad2(mi);
+        const it = document.createElement('button'); it.type = 'button'; it.className = 'opt'; it.tabIndex = -1;
+        it.setAttribute('role', 'option'); it.setAttribute('aria-selected', String(v === cur));
+        it.innerHTML = tH('<span></span><svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>');
+        it.firstChild.textContent = fmt12(h, mi);
+        it.onmousedown = (e) => e.preventDefault(); // фокус остаётся в поле
+        it.onclick = () => { setV(v, true); csClose(); inp.blur(); };
+        const dd = Math.abs(h * 60 + mi - cm);
+        if (!near || dd < near.d) near = { el: it, d: dd };
+        pop.appendChild(it);
+      }
+      panel.appendChild(pop);
+      const pr = panel.getBoundingClientRect(), br = box.getBoundingClientRect();
+      pop.style.minWidth = br.width + 'px';
+      const below = pr.bottom - br.bottom - 10, above = br.top - pr.top - 10, need = Math.min(pop.scrollHeight, 240);
+      const down = below >= Math.min(need, 170) || below >= above;
+      pop.style.maxHeight = Math.max(90, Math.min(240, down ? below : above)) + 'px';
+      const pw = pop.offsetWidth, ph = pop.offsetHeight;
+      pop.style.left = Math.max(8, Math.min(br.left - pr.left, pr.width - pw - 8)) + 'px';
+      pop.style.top = (down ? br.bottom - pr.top + 4 : br.top - pr.top - 4 - ph) + 'px';
+      if (near) pop.scrollTop = near.el.offsetTop - pop.clientHeight / 2 + near.el.offsetHeight / 2;
+      box.classList.add('open'); box.setAttribute('aria-expanded', 'true');
+      const onDoc = (e) => { const p = e.composedPath ? e.composedPath() : []; if (!p.includes(pop) && !p.includes(box)) csClose(); };
+      document.addEventListener('pointerdown', onDoc, true);
+      csOpen = { pop, btn: box, onDoc };
+    };
+    // нажали в поле — выделяем всё, чтобы новое время заменило старое (иначе отпускание мыши ставит курсор посередине)
+    let fresh = false;
+    const selAll = () => { try { inp.select(); } catch (e) { /* ignore */ } };
+    inp.addEventListener('focus', () => { open(); selAll(); fresh = true; setTimeout(() => { fresh = false; }, 400); });
+    inp.addEventListener('mouseup', (e) => { if (fresh) { e.preventDefault(); selAll(); fresh = false; } });
+    inp.addEventListener('click', open);
+    inp.addEventListener('input', () => { box.classList.toggle('bad', inp.value.trim() !== '' && parseUserTime(inp.value) == null); });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); commit(); csClose(); inp.blur(); }
+      else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); show(); csClose(); inp.blur(); }
+    });
+    inp.addEventListener('blur', () => { commit(); if (mine()) csClose(); });
+    box.addEventListener('mousedown', (e) => { if (e.target === box) { e.preventDefault(); inp.focus(); } }); // нажали на стрелку
+    show();
+    return { el: box, set: (v) => { cur = v; show(); } };
+  }
   const MONTH_RU_GEN = ['янв', 'фев', 'мар', 'апр', 'мая', 'июн', 'июл', 'авг', 'сен', 'окт', 'ноя', 'дек'];
   // «Сегодня», «Завтра» или «20 окт»
   function dayWord(ms) {
@@ -2674,16 +2866,15 @@
 
   function initSched($, sh) {
     sh.addEventListener('scroll', (e) => { if (csOpen && e.target !== csOpen.pop) csClose(); }, true);
-    // поля времени — свои: список с шагом 15 минут в американском формате
+    // поля времени — свои: впишите любое время (21:40, 9:40 PM) или выберите из списка с шагом 15 минут
     const upgradeTime = (inp) => {
       const wrap = document.createElement('span'); wrap.className = 'tp'; wrap.id = inp.id;
       let cur = '18:00';
-      const hs = csMake(Array.from({ length: 96 }, (_, i) => { const h = Math.floor(i / 4), m = (i % 4) * 15; return [pad2(h) + ':' + pad2(m), fmt12(h, m)]; }), cur,
-        (v) => { cur = v; wrap.dispatchEvent(new Event('change')); }, inp.getAttribute('aria-label') || 'Время');
-      wrap.append(hs.btn);
+      const hs = timeCombo(cur, (v) => { cur = v; wrap.dispatchEvent(new Event('change')); }, inp.getAttribute('aria-label') || 'Время');
+      wrap.append(hs.el);
       Object.defineProperty(wrap, 'value', {
         get: () => cur,
-        set: (v) => { const t = pT(v); if (t) { cur = pad2(t[0]) + ':' + pad2(Math.floor(t[1] / 15) * 15); hs.set(cur); } },
+        set: (v) => { const t = pT(v); if (t) { cur = pad2(t[0]) + ':' + pad2(t[1]); hs.set(cur); } },
       });
       wrap.value = inp.value || '18:00';
       inp.replaceWith(wrap);
@@ -3134,6 +3325,9 @@
         : oneDay ? 'только этот день' : 'с этого дня, потом следующие';
       const wFp = pT(sch.winFrom), wTp = pT(sch.winTo), wF = wFp[0] * 60 + wFp[1], wT = wTp[0] * 60 + wTp[1];
       const fF = fmt12(wFp[0], wFp[1]), fT = fmt12(wTp[0], wTp[1]);
+      const ev = Math.max(1, sch.every | 0);
+      $('#sEverySub').textContent = sch.unit === 'min' && ev >= 60 ? 'каждые ' + Math.floor(ev / 60) + ' ч' + (ev % 60 ? ' ' + (ev % 60) + ' мин' : '')
+        : sch.unit === 'hour' ? 'через сколько · 1 ч 15 мин = 75 мин' : 'через сколько выходит следующая';
       $('#sWinOnSub').textContent = sch.win ? 'вкл. — только с ' + fF + ' до ' + fT + ' (часы — на главной)' : 'выкл. — подряд с ближайшего времени, без перерыва';
       $('#sWinSub').textContent = wF === 0 && wT >= 1380 ? 'весь день'
         : wF > wT ? 'через полночь: с ' + fF + ' до ' + fT + ' следующего дня'
@@ -3142,7 +3336,7 @@
         ? (cap ? 'часы кончились — снова по кругу в этот же день, по 2, 3… картинки в час' : 'часы этого дня уже прошли')
         : 'выкл. — часы кончились, следующие идут на завтра';
       $('#sBusySub').textContent = sch.avoidBusy !== false ? 'где уже стоит картинка — пропускаю'
-        : 'выкл. — с текущего часа, даже если там уже стоит картинка';
+        : 'выкл. — с ближайшего времени, даже если там уже стоит картинка';
       const step = sch.jump + 1, nums = [0, 1, 2].map((k) => sch.from + k * step).join(', ');
       $('#sJumpSub').textContent = sch.jump
         ? 'ставит на №' + nums + '…' + (sch.order === 'rev' ? ' (считая снизу)' : sch.order === 'rnd' ? ' (по перемешанному списку)' : '') + ', между ними пропускает ' + sch.jump
@@ -3182,7 +3376,7 @@
     setInterval(() => {
       if (!onStudio()) { if (schState.found) { schState.found = 0; schState.page = []; render(); } return; }
       const cards = listCards(), f = pickCards(cards).length;
-      const page = pageBooked(cards), pk = page.join(','), h = hk(nextHourMs('local'));
+      const page = pageBooked(cards), pk = page.join(','), h = Math.floor(Date.now() / 60000);
       if (f !== schState.found || pk !== schState.pageKey || h !== lastHour) {
         schState.found = f; schState.page = page; schState.pageKey = pk; lastHour = h; render();
       }
@@ -4230,6 +4424,11 @@
   .tp{display:inline-flex;align-items:center;gap:4px;flex:none}
   .tp .cs{padding-right:22px}
   .tp .cs::after{right:9px}
+  .tp .tcb{padding:0 22px 0 0;cursor:text}
+  .tci{box-sizing:border-box;width:72px;min-width:0;padding:6px 0 6px 10px;border:0;outline:none;background:transparent;color:inherit;font:inherit;font-weight:500;font-variant-numeric:tabular-nums}
+  .group .tci:focus-visible,.tci:focus-visible{outline:none}
+  .tcb:focus-within{background:var(--track);box-shadow:inset 0 0 0 1.5px var(--a1)}
+  .tcb.bad{box-shadow:inset 0 0 0 1.5px var(--err)}
   .pop{position:absolute;z-index:20;overflow:hidden auto;padding:5px;border-radius:16px;background:var(--pop);-webkit-backdrop-filter:blur(30px) saturate(180%);backdrop-filter:blur(30px) saturate(180%);
     box-shadow:0 0 0 .5px var(--edge),0 12px 34px rgba(0,0,0,.3);scrollbar-width:thin;scrollbar-color:var(--track) transparent;animation:popin .25s var(--smooth);transform-origin:top center}
   @keyframes popin{from{opacity:0;transform:translateY(-6px) scale(.95)}to{opacity:1;transform:none}}
@@ -4870,7 +5069,7 @@
               </div></div>
               <div class="row inline"><div><span>Время</span><small id="sWinSub">картинки выходят только в эти часы</small></div>
                 <div class="dts"><span class="dl">с</span><input type="time" id="sWinFrom" aria-label="С какого часа"><span class="dl">до</span><input type="time" id="sWinTo" aria-label="До какого часа"></div></div>
-              <div class="row inline"><div><span>Шаг</span><small>через сколько выходит следующая</small></div>
+              <div class="row inline"><div><span>Шаг</span><small id="sEverySub">через сколько выходит следующая</small></div>
                 <div class="dts">${schStepper('sEvery', 'Шаг')}<select class="sel" id="sUnit" aria-label="Единица"><option value="min">мин</option><option value="hour">час</option><option value="day">дн</option></select></div></div>
             </div>
             <div id="sRino" hidden>
