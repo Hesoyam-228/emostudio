@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.9
+// @version      1.15.10
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1058,7 +1058,7 @@
   // вкладка «RinoAkuma»: картинки по порядку получают время из списка — все в один выбранный день
   const RINO_DEF = ['00', '08', '16', '22', '02', '04', '12', '20', '00', '04', '01', '09', '17', '23', '03',
     '05', '13', '21', '01', '05', '02', '06', '10', '14', '18', '03', '07', '11', '15', '19'].map((h) => h + ':00');
-  // «12AM», «8 pm», «16», «16:00» → «HH:00» (DA принимает только целые часы)
+  // «12AM», «8 pm», «16», «16:30» → «HH:MM» (DA принимает любые минуты)
   function rinoParse(text) {
     const times = [], bad = [];
     String(text || '').split(/[,;\n]+/).map((x) => x.trim()).filter(Boolean).forEach((tok) => {
@@ -1096,7 +1096,7 @@
   let sch = schDefaults();
   try { const o = JSON.parse(GM_getValue('sch', 'null')); if (o && typeof o === 'object') sch = Object.assign(sch, o); } catch (e) { /* значения по умолчанию */ }
   sch.tz = 'local';
-  // DA принимает только целые часы
+  // «16», «16:30» → «HH:MM»
   const hr00 = (s) => { const m = /^(\d{1,2})(?::(\d{2}))?/.exec(String(s || '')); return m ? String(Math.min(23, +m[1])).padStart(2, '0') + ':' + String(Math.min(59, +(m[2] || 0))).padStart(2, '0') : '18:00'; };
   sch.times = [...new Set((Array.isArray(sch.times) ? sch.times : []).map(hr00))];
   if (!sch.times.length) sch.times = ['18:00'];
@@ -1134,6 +1134,11 @@
     }));
   }
   function partsIn(ms, tz) {
+    // «off:120» — пояс окна DA с постоянным сдвигом в минутах (когда он не совпадает с часами компьютера)
+    if (typeof tz === 'string' && tz.startsWith('off:')) {
+      const d = new Date(ms + (+tz.slice(4) || 0) * 60000);
+      return { y: d.getUTCFullYear(), mo: d.getUTCMonth() + 1, d: d.getUTCDate(), h: d.getUTCHours(), mi: d.getUTCMinutes(), s: d.getUTCSeconds(), wd: (d.getUTCDay() + 6) % 7 };
+    }
     const p = {};
     dtf(tz).formatToParts(new Date(ms)).forEach((x) => { p[x.type] = x.value; });
     const y = +p.year, mo = +p.month, d = +p.day;
@@ -1160,6 +1165,28 @@
     try { return new Intl.DateTimeFormat('en-US', { timeZone: zoneOf(tz), timeZoneName: 'short' }).formatToParts(new Date(ms)).find((x) => x.type === 'timeZoneName').value; }
     catch (e) { return zoneOf(tz); }
   }
+
+  // Пояс окна DA «Schedule Draft» — подпись «Eastern European Standard Time (GMT+2)». Введённое время DA понимает
+  // в этом поясе, а расписание считается по часам компьютера. Совпадают — всё как раньше; не совпадают —
+  // переводим момент в пояс DA (картинка выйдет ровно тогда, когда на часах компьютера нужное время)
+  let daOffSeen = (() => { const v = GM_getValue('daTzOff', ''); return v === '' || v == null || !Number.isFinite(+v) ? null : +v; })();
+  function daTzOff(root) {
+    if (!root) return null;
+    const t = (root.textContent || '').replace(/\s+/g, ' ');
+    const m = /\b(?:GMT|UTC)\s*([+\-\u2212\u2013])\s*(\d{1,2})(?::?(\d{2}))?(?!\d)/i.exec(t);
+    let v = null;
+    if (m) v = (+m[2] * 60 + +(m[3] || 0)) * (m[1] === '+' ? 1 : -1);
+    else if (/\((?:GMT|UTC)\)/i.test(t)) v = 0;
+    if (v == null || Math.abs(v) > 14 * 60) return null;
+    if (v !== daOffSeen) { daOffSeen = v; GM_setValue('daTzOff', v); }
+    return v;
+  }
+  // пояс DA совпадает с компьютером — 'local' (с переходом на летнее время), иначе постоянный сдвиг
+  const zoneOfOff = (off) => (off == null || off === -new Date().getTimezoneOffset() ? 'local' : 'off:' + off);
+  const offLabel = (off) => 'GMT' + (off < 0 ? '−' : '+') + Math.floor(Math.abs(off) / 60) + (Math.abs(off) % 60 ? ':' + pad2(Math.abs(off) % 60) : '');
+  // время по часам DA, если они не совпадают с компьютером: « (в DA 1:00 PM GMT+2)»
+  const daNote = (ms) => { const z = zoneOfOff(daOffSeen); if (z === 'local') return ''; const q = partsIn(ms, z); return ' (в DA ' + fmt12(q.h, q.mi) + ' ' + offLabel(daOffSeen) + ')'; };
+  let schZone = 'local'; // пояс открытого окна DA: в нём ставим дату/время и решаем «сегодня»/«уже прошло»
 
   const SCH_LEAD = 120000; // запас на заполнение окна DA
   const hk = (ms) => Math.round(ms / 60000); // номер минуты — ключ для «занятого» времени (раньше был час)
@@ -1335,7 +1362,8 @@
   const inHost = (el) => !!(host && el && host.contains(el));
 
   // ячейка сетки. Работает и когда в Студии всего одна-две картинки.
-  const bigImg = (im) => { const r = im.getBoundingClientRect(); return r.width >= 70 && r.height >= 70; };
+  // миниатюра: в сетке большая, в виде «списком» — около 60px
+  const bigImg = (im) => { const r = im.getBoundingClientRect(); return r.width >= 56 && r.height >= 56; };
   function gridCell(el) {
     // 1) много картинок: ячейка — это блок, у которого есть такие же «братья» с картинками
     let n = el;
@@ -1357,6 +1385,14 @@
         if ([...e.querySelectorAll('img')].filter(bigImg).length > 1) break; // зашли в общий контейнер
         best = e;
       }
+      // вид «списком» (одна-две строки): миниатюра маленькая, а квадратик выбора стоит слева в той же строке — берём строку
+      if (ir.width < 110 && !best.querySelector('input[type="checkbox"],[role="checkbox"]')) {
+        for (let e = best.parentElement, i = 0; e && e !== document.body && i < 6; e = e.parentElement, i++) {
+          const r = e.getBoundingClientRect();
+          if (r.height > ir.height * 2.2 || [...e.querySelectorAll('img')].filter(bigImg).length > 1) break;
+          if (e.querySelector('input[type="checkbox"],[role="checkbox"]')) return e;
+        }
+      }
       return best;
     }
     return el.closest('a,button,[role="button"],li') || el.parentElement;
@@ -1373,12 +1409,22 @@
     main.querySelectorAll('img').forEach((img) => {
       if (inHost(img)) return;
       const r = img.getBoundingClientRect();
-      if (r.width < 70 || r.height < 70) return;
+      if (r.width < 56 || r.height < 56) return;
       if (img.closest('header,nav,[role="dialog"],[aria-modal="true"]')) return;
       const cell = gridCell(img);
       if (cell && !seenCell.has(cell)) { seenCell.add(cell); out.push(cell); }
     });
-    return out;
+    // одна-две «карточки» рядом с «Welcome to your studio» / «Upload Your Draft» — это заглушка пустой Студии
+    return out.length <= 2 ? out.filter((c) => !studioEmptyArt(c)) : out;
+  }
+  const STUDIO_EMPTY_RE = /welcome to (your )?studio|upload your (first )?draft|you (don.t|do not) have any drafts|no drafts yet/i;
+  function studioEmptyArt(c) {
+    for (let e = c, i = 0; e && e !== document.body && i < 5; e = e.parentElement, i++) {
+      const t = e.textContent || '';
+      if (t.length > 700) break;
+      if (STUDIO_EMPTY_RE.test(t)) return true;
+    }
+    return false;
   }
   const cardKey = (c) => {
     const a = c.matches('a[href]') ? c : c.querySelector('a[href]');
@@ -1394,14 +1440,14 @@
   // текст карточки с пробелами между кусками: название и время в Студии стоят вплотную («FutaOct 22, 12:00 AM»)
   const spacedText = (el) => { const w = document.createTreeWalker(el, NodeFilter.SHOW_TEXT); let s = '', n; while ((n = w.nextNode())) s += ' ' + n.nodeValue; return s.replace(/\s+/g, ' '); };
   function pageBooked(cards) {
-    const out = [], now = Date.now(), y0 = partsIn(now, 'local').y;
+    const out = [], now = Date.now(), bz = zoneOfOff(daOffSeen), y0 = partsIn(now, bz).y; // DA пишет время в своём поясе
     for (const c of cards || []) {
       const m = SCHED_TXT_RE.exec(spacedText(c));
       if (!m) continue;
       const mo = MONTHS_EN.findIndex((x) => x.toLowerCase() === m[1].slice(0, 3).toLowerCase()) + 1;
       const h = (+m[4] % 12) + (m[6].toUpperCase() === 'P' ? 12 : 0), mi = +(m[5] || 0);
-      let ms = toUtc(m[3] ? +m[3] : y0, mo, +m[2], h, mi, 'local');
-      if (!m[3] && ms < now - 86400000) ms = toUtc(y0 + 1, mo, +m[2], h, mi, 'local');
+      let ms = toUtc(m[3] ? +m[3] : y0, mo, +m[2], h, mi, bz);
+      if (!m[3] && ms < now - 86400000) ms = toUtc(y0 + 1, mo, +m[2], h, mi, bz);
       if (ms > now) out.push(ms);
     }
     return out;
@@ -1459,20 +1505,20 @@
   const CLICK_UP = 'button,[role="button"],[role="combobox"],[aria-haspopup],a,summary,[tabindex]:not([tabindex="-1"])';
 
   // самый «глубокий» видимый элемент, чей текст целиком совпал с re
-  function findLeaf(re, roots, skip) {
+  function findLeaf(re, roots, skip, okFn) {
     const hits = [];
     for (const r of roots) {
       for (const e of r.querySelectorAll('*')) {
         if (e.children.length > 3 || inHost(e) || (skip && (e === skip || skip.contains(e)))) continue;
         const t = e.textContent || '';
-        if (t.length > 32 || !re.test(t.replace(/\s+/g, ' ').trim()) || !schVisible(e)) continue;
+        if (t.length > 32 || !re.test(t.replace(/\s+/g, ' ').trim()) || !schVisible(e) || (okFn && !okFn(e))) continue;
         hits.push(e);
       }
     }
     return hits.find((h) => !hits.some((o) => o !== h && h.contains(o))) || null;
   }
-  function findText(re, roots, skip) {
-    const l = findLeaf(re, roots, skip);
+  function findText(re, roots, skip, okFn) {
+    const l = findLeaf(re, roots, skip, okFn);
     return l ? (l.closest(CLICK_UP) || l) : null;
   }
   function isOff(el) {
@@ -1485,7 +1531,7 @@
   }
   // окно «Schedule Drafts»
   function findModal() {
-    const t = findLeaf(/^schedule drafts?$/i, [document]);
+    const t = findLeaf(/^schedule (\d+ )?(drafts?|deviations?)$/i, [document]);
     if (!t) return null;
     let a = t;
     for (let i = 0; i < 10 && a && a !== document.body; i++, a = a.parentElement) {
@@ -1519,15 +1565,21 @@
   function findHeur(kind, exclude) {
     const modal = findModal();
     const dlg = modal ? [modal] : scopeRoots();
-    const roots = [...dlg, document];
+    const roots = modal && (kind === 'date' || kind === 'time') ? [modal] : [...dlg, document];
     if (kind === 'date' || kind === 'time') {
       // время может быть обычным <select> со списком часов
       if (kind === 'time') {
         const sl = qAll('select', dlg.length ? dlg : [document]).find((s) => [...s.options].filter((o) => parseClock(o.textContent.trim()) != null).length >= 3);
         if (sl) return sl;
       }
-      const drop = findText(kind === 'date' ? DATE_RE : TIME_RE, dlg.length ? dlg : [document], exclude);
+      const cards = modal ? [] : listCards(), notCard = (e) => !cards.some((c) => c.contains(e));
+      const drop = findText(kind === 'date' ? DATE_RE : TIME_RE, dlg.length ? dlg : [document], exclude, notCard);
       if (drop) return drop;
+      // новое окно DA: время — поле ввода, в котором уже стоит «12:00 PM»
+      if (kind === 'time' && modal) {
+        const tin = qAll('input', [modal]).find((e) => e !== exclude && !/^(hidden|checkbox|radio|file|range|submit|button)$/i.test(e.type || 'text') && parseClockStrict(e.value || '') != null);
+        if (tin) return tin;
+      }
     }
     const inputs = qAll('input,textarea', roots).filter((e) => !/^(hidden|checkbox|radio|file|range|search|submit|button|number)$/i.test(e.type));
     const hint = (e) => (e.getAttribute('placeholder') || '') + ' ' + (e.getAttribute('aria-label') || '') + ' ' + (e.name || '') + ' ' + (e.id || '');
@@ -1549,7 +1601,15 @@
   }
   function resolveT(kind, exclude) {
     const d = schSel[kind];
-    if (d) { const e = findByDesc(d, exclude); if (e) return e; }
+    if (d) {
+      const e = findByDesc(d, exclude);
+      if (e && (kind === 'date' || kind === 'time' || kind === 'confirm')) {
+        // окно планирования открыто — подсказка «Показать поля» годится, только если элемент в этом окне;
+        // окна нет — только если это не строка/карточка Студии
+        const m = findModal();
+        if (m ? m.contains(e) : !listCards().some((c) => c.contains(e))) return e;
+      } else if (e) return e;
+    }
     return findHeur(kind, exclude) || null;
   }
 
@@ -1933,7 +1993,7 @@
     }
     if (!opts) return { ok: false, reason: 'Список времени не открылся' };
 
-    const want = p.h * 60 + p.mi, nowD = new Date(), nowM = nowD.getHours() * 60 + nowD.getMinutes();
+    const nowP = partsIn(Date.now(), schZone), want = p.h * 60 + p.mi, nowM = nowP.h * 60 + nowP.mi;
     const usable = (o) => !o.off && !(today && o.min <= nowM);
     // если список подгружается по мере прокрутки — докручиваем, пока нужный час не появится
     const sc = scrollBoxOf(opts[0].el);
@@ -1953,6 +2013,8 @@
     if (!hit) {                                               // точного времени нет — берём ближайшее свободное
       let pool = opts.filter(usable);
       if (!pool.length) return { ok: false, reason: 'На этот день нет свободного времени' };
+      const later = pool.filter((o) => o.min >= want);           // раньше нужного не ставим — может оказаться в прошлом
+      if (later.length) pool = later;
       hit = pool[0];
       for (const o of pool) if (Math.abs(o.min - want) < Math.abs(hit.min - want)) hit = o;
     }
@@ -1982,7 +2044,8 @@
   async function schSetTime(tEl, p, today, alt) {
     const want = p.h * 60 + p.mi;
     const txt = (p.h % 12 || 12) + ':' + pad2(p.mi) + ' ' + (p.h < 12 ? 'AM' : 'PM');
-    const inp = () => (/^input$/i.test(tEl.tagName) ? tEl : tEl.querySelector('input'));
+    const inp = () => (/^input$/i.test(tEl.tagName) ? tEl
+      : [...tEl.querySelectorAll('input')].find((x) => !/^(hidden|checkbox|radio|file|range|submit|button)$/i.test(x.type || 'text')) || null);
     const readT = () => { const i = inp(); return parseClockStrict(i && i.value ? i.value : normTxt(tEl)); };
     const closeList = async () => {
       if (!timeOpts(tEl)) return;
@@ -2022,11 +2085,12 @@
   }
   // если время в DA — обычный <select>
   function pickSelect(sel, p, today) {
-    const nowD = new Date(), nowM = nowD.getHours() * 60 + nowD.getMinutes();
+    const nowP = partsIn(Date.now(), schZone), nowM = nowP.h * 60 + nowP.mi;
     let opts = [...sel.options].filter((o) => !o.disabled).map((o) => ({ o, min: parseClock(o.textContent.trim()) }))
       .filter((x) => x.min != null && !(today && x.min <= nowM));
     if (!opts.length) return { ok: false, reason: 'На этот день нет свободного времени' };
-    const want = p.h * 60 + p.mi;
+    const want = p.h * 60 + p.mi, later = opts.filter((x) => x.min >= want);
+    if (later.length) opts = later;
     let best = opts[0];
     for (const x of opts) if (Math.abs(x.min - want) < Math.abs(best.min - want)) best = x;
     schSetValue(sel, best.o.value);
@@ -2099,6 +2163,11 @@
     card.scrollIntoView({ block: 'center' });
     await sleep(400);
     if (selCount() > 0 && !(await schClearSel())) return { ok: false, reason: 'Не смог снять выделение с картинок — снимите вручную' };
+    if (!card.isConnected) {
+      const c2 = key ? listCards().find((c) => cardKey(c) === key) : null;
+      if (!c2) return { ok: false, reason: 'Картинка пропала из списка' };
+      card = c2; card.scrollIntoView({ block: 'center' }); await sleep(300);
+    }
     const sBtn = () => { const s = resolveT('schedule'); return s && !isOff(s) ? s : null; };
     // выделяем: наводим курсор на картинку и жмём квадратик слева сверху (по самой картинке не кликаем)
     let picked = null, noBox = false;
@@ -2123,8 +2192,12 @@
       dEl = await schWait(() => resolveT('date'), 4500);
       if (!dEl) return { ok: false, reason: 'Окно планирования не открылось' };
     }
-    const p = partsIn(ms, 'local');
-    const isToday = todayIn('local') === p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
+    // дату и время вводим в поясе окна DA (подпись «… (GMT+2)»); совпадает с компьютером — как раньше
+    const mdl = findModal();
+    const off = daTzOff(mdl ? (mdl.closest('[role="dialog"],[aria-modal="true"]') || mdl) : null);
+    schZone = zoneOfOff(off != null ? off : daOffSeen);
+    const p = partsIn(ms, schZone);
+    const isToday = todayIn(schZone) === p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
     let rounded = false, gotMin = p.h * 60 + p.mi, tElRef = null;
     if ((dEl.getAttribute('type') || '').toLowerCase() === 'datetime-local') {
       if (!(await fillField(dEl, p.y + '-' + pad2(p.mo) + '-' + pad2(p.d) + 'T' + pad2(p.h) + ':' + pad2(p.mi)))) return { ok: false, reason: 'Не удалось ввести дату и время' };
@@ -2154,13 +2227,35 @@
     await sleep(350);
     const saveBtn = () => { const b = resolveT('confirm', opener); return b && !isOff(b) ? b : null; };
     let cf = await schWait(saveBtn, 2500);
-    // Save серый (поле времени красное) — время не встало: пробуем другим способом, до двух раз
-    for (let a = 0; a < 2 && !cf && tElRef && tElRef.isConnected; a++) {
-      const r2 = await schSetTime(tElRef, p, isToday, a === 0);
+    // Save серый (поле времени красное) — время не встало: вводим ещё раз, с Enter
+    if (!cf && tElRef && tElRef.isConnected) {
+      const r2 = await schSetTime(tElRef, p, isToday, true);
       if (r2.ok) { rounded = !!r2.rounded; if (r2.min != null) gotMin = r2.min; }
       cf = await schWait(saveBtn, 2500);
     }
-    if (!cf) return { ok: false, reason: 'Кнопка Save недоступна — время не встало (поле красное: возможно, оно уже прошло)' };
+    // Всё ещё серый, а день сегодняшний: для DA это время уже прошло или слишком близко (часы компьютера
+    // и DA расходятся, DA просит запас). Сдвигаем вперёд по 5–15 минут, пока Save не оживёт, — не дальше часа
+    if (!cf && isToday && tElRef && tElRef.isConnected) {
+      const nowP = partsIn(Date.now(), schZone), base = Math.max(p.h * 60 + p.mi, nowP.h * 60 + nowP.mi);
+      let last = -1;
+      for (const add of [5, 10, 15, 20, 30, 45, 60]) {
+        if (!schRunning) break;
+        const m2 = Math.ceil((base + add) / 5) * 5;
+        if (m2 >= 1440) break;                                  // дальше уже завтра — не наше решение
+        if (m2 === last) continue;
+        last = m2;
+        status('DA не принял ' + fmt12(p.h, p.mi) + ' — пробую ' + fmt12(Math.floor(m2 / 60), m2 % 60) + '…', 'run');
+        const r3 = await schSetTime(tElRef, Object.assign({}, p, { h: Math.floor(m2 / 60), mi: m2 % 60 }), isToday, false);
+        cf = await schWait(saveBtn, 1800);
+        if (cf) { rounded = true; gotMin = r3.ok && r3.min != null ? r3.min : m2; break; }
+      }
+    }
+    if (!cf) {
+      const zl = schZone === 'local' ? '' : ' ' + offLabel(+schZone.slice(4));
+      return { ok: false, hard: isToday, reason: isToday
+        ? 'DA не принял время ' + fmt12(p.h, p.mi) + zl + ' и до часа позже — поле красное, Save серая. Сверьте часы и пояс компьютера с DA'
+        : 'Кнопка Save недоступна — время ' + fmt12(p.h, p.mi) + zl + ' не встало (поле красное)' };
+    }
     // ---- ПАТЧ, БЛОК 4: ждём реального закрытия окна, а не любого успешного POST ----
     const hadModal = !!findModal();
     schPress(cf);
@@ -2180,7 +2275,7 @@
     if (bad) return { ok: false, http: bad.status, reason: 'Сервер ответил ' + bad.status + (bad.resp ? ' («' + bad.resp.slice(0, 70) + '»)' : '') };
     if (!closed() && !okMut(mark)) return { ok: false, reason: 'Окно не закрылось — проверьте поля' };
     await schDeselect(card, key, tracked);
-    return { ok: true, rounded, at: toUtc(p.y, p.mo, p.d, Math.floor(gotMin / 60), gotMin % 60, 'local') };
+    return { ok: true, rounded, at: toUtc(p.y, p.mo, p.d, Math.floor(gotMin / 60), gotMin % 60, schZone) };
   }
 
   // Какие картинки обрабатывать: порядок → «начинать с №» → «перепрыгивать» → без уже запланированных.
@@ -2289,13 +2384,17 @@
     await schTidy();
   }
   // остановили посреди картинки — закрываем окно DA и снимаем выделение, чтобы ничего не висело
-  async function schTidy() {
+  async function schCloseModal() {
     for (let k = 0; k < 3 && findModal(); k++) {
       const m = findModal();
       const x = [...m.querySelectorAll('button,[role="button"]')].find((b) => /close|закр|cancel|отмен/i.test((b.getAttribute('aria-label') || '') + ' ' + normTxt(b)));
       if (x) schPress(x); else document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
       await sleep(600);
     }
+    if (!findModal()) document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); // старое окно без заголовка
+  }
+  async function schTidy() {
+    await schCloseModal();
     try { await schClearSel(); } catch (e) { /* выделение снимет пользователь */ }
   }
   // limit — «только одна картинка»; rs — продолжение после перезагрузки страницы
@@ -2335,12 +2434,13 @@
           const at = rino ? rp.plan[0] : plan[i];
           for (let a = 0; el && a < 3 && schRunning; a++) {
             schState.prog = (tried + 1) + (left !== Infinity ? '/' + (tried + left) : ''); paintTitle();
-            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (i + 1) + ' из ' + n + ' → ' + fmtAt(at, 'local') + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + ')' : ''), 'run');
+            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (i + 1) + ' из ' + n + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + ')' : ''), 'run');
             setProgress(i / n);
             if (rino && schState.rinoMark) schState.rinoMark(ri, 'now');
             res = await schOne(el, at);
             if (res.ok) break;
-            document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+            await schCloseModal();
+            if (res.hard) break; // DA не принял ни это время, ни до часа позже — повтор ничего не даст
             if (a < 2 && schRunning) await sleep(4000 * (a + 1));
           }
           if (!schRunning) break;
@@ -2386,6 +2486,7 @@
     schStop('Готово: запланировано ' + ok + ' из ' + tried + (page > 1 ? ' на ' + page + ' стр.' : '')
       + (failed ? ', ошибок ' + failed + (lastWhy ? ' (' + lastWhy + ')' : '') : '')
       + (roundedN ? ' · у ' + roundedN + ' время подогнано под доступное в DA' : '')
+      + (zoneOfOff(daOffSeen) !== 'local' ? ' · пояс DA ' + offLabel(daOffSeen) + ' не как у компьютера — время пересчитано, выйдут по часам компьютера' : '')
       + (pageFail ? ' · следующая страница не открылась — похоже, это была последняя' : ''), failed ? 'err' : 'ok');
   }
 
