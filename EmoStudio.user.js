@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.18
+// @version      1.15.19
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1927,6 +1927,7 @@
     return { prev, next };
   }
   async function schPickDate(trigger, p) {
+    if (dateShows(trigger, p)) return { ok: true }; // нужный день уже стоит — календарь не открываем
     const expanded = () => trigger.getAttribute('aria-expanded') === 'true';
     const txt0 = normTxt(trigger), hasPh = PLACEHOLDER_RE.test(txt0);
     let cal = null;
@@ -2043,7 +2044,7 @@
       okDate = !!(await schWait(applied, 2200));
     }
     if (!okDate) return { ok: false, reason: 'День ' + want + ' не выбрался: клик по числу не подействовал' };
-    await schWait(() => !calFind(), 1200);
+    await schWait(() => !calFind(), dateShows(trigger, p) ? 250 : 1200);
     // календарь остался открытым — закрываем нажатием по подписи окна (Esc закрыл бы всё окно)
     for (let k = 0; k < 2 && calFind(); k++) {
       const hd = findLeaf(/^publish at/i, [document]) || findLeaf(/^schedule (\d+ )?(drafts?|deviations?)$/i, [document]);
@@ -2175,16 +2176,16 @@
     if (i && !i.readOnly && !i.disabled) {
       for (let a = 0; a < 2; a++) {
         schPress(i); try { i.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
-        await sleep(250);
+        await sleep(a ? 250 : 150);
         try { i.select(); } catch (e) { /* ignore */ }
         let ok = false;
         try { ok = document.execCommand('insertText', false, txt); } catch (e) { /* ignore */ }
         if (!ok || (i.value || '').trim() !== txt) schSetValue(i, txt);
-        await sleep(250);
+        await sleep(a ? 250 : 150);
         if (a === 1 || alt) { schKey(i, 'Enter'); await sleep(350); }
         await closeList();
         try { i.blur(); } catch (e) { /* ignore */ }
-        await sleep(400);
+        await sleep(a ? 400 : 250);
         if (readT() === want) return { ok: true, min: want };
       }
     }
