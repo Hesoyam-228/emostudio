@@ -9149,7 +9149,7 @@
   const DS_STOP = new Set(('the and with girl boy her his in on of at a an to by for from into under over after before near my your its is be '
     + 'anthro furry art ai adopt adoptable open closed amp quot nbsp').split(' '));
   // работы: как в программе — последние 360; кто выкладывает много — до двух месяцев назад (или до начала периода), не больше 3000
-  const DS_MAX = 360, DS_CAP = 3000, DS_DAYS = 60, DS_DAY = 864e5, DS_SALE_PAGES = 80, DS_SALE_CAP = 3000;
+  const DS_MAX = 360, DS_CAP = 3000, DS_DAYS = 60, DS_DAY = 864e5, DS_SALE_PAGES = 80, DS_SALE_CAP = 3000, DS_EARN_PAGES = 80, DS_EARN_CAP = 4000;
   const DS_PRE = [['7d', '7 дней'], ['30d', '30 дней'], ['month', 'Этот месяц'], ['prev', 'Прошлый месяц'], ['year', 'Этот год'], ['all', 'Всё время']];
   const DS_WORD = { '7d': 'за 7 дней', '30d': 'за 30 дней', month: 'за этот месяц', prev: 'за прошлый месяц', year: 'за этот год', all: 'за всё время' };
   const DS_MON = ['января', 'февраля', 'марта', 'апреля', 'мая', 'июня', 'июля', 'августа', 'сентября', 'октября', 'ноября', 'декабря'];
@@ -9222,7 +9222,7 @@
   const dsNice = (v) => { if (v <= 0) return 1; const e = Math.pow(10, Math.floor(Math.log10(v))), q = v / e; return ([1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10].find((x) => q <= x + 1e-9) || 10) * e; };
 
   // ---------- хранение: у каждого аккаунта свои работы и продажи; читаем, только когда окно понадобилось ----------
-  const dsCache = {}, dsSaleCache = {};
+  const dsCache = {}, dsSaleCache = {}, dsEarnCache = {};
   const dsKey = (u) => String(u || '').toLowerCase();
   function dsLoadIn(store, pre, user, ok) {
     const k = dsKey(user);
@@ -9235,6 +9235,7 @@
   }
   const dsLoad = (u) => dsLoadIn(dsCache, 'daStats_', u, (d) => Array.isArray(d.items) && !!d.user);
   const dsSalesLoad = (u) => dsLoadIn(dsSaleCache, 'daSales_', u, (d) => Array.isArray(d.items));
+  const dsEarnLoad = (u) => dsLoadIn(dsEarnCache, 'daEarn_', u, (d) => Array.isArray(d.items));
   function dsKeep(store, pre, user, d) {
     store[dsKey(user)] = d;
     try { GM_setValue(pre + dsKey(user), JSON.stringify(d)); } catch (e) { /* не сохранилось — покажем и так */ }
@@ -9313,7 +9314,7 @@
   // Сначала свежее — пока не дойдём до уже собранного; потом, если период старше собранного, — дальше вглубь
   async function dsSalesFetch(user, until, onStep) {
     const prev = dsSalesLoad(user), have = prev && prev.items.length ? prev : null;
-    const known = new Set(have ? have.items.map((x) => x.id) : []), got = [];
+    const known = new Set(have ? have.items.map((x) => x.id) : []), got = [], av = Object.assign({}, prev && prev.av);
     const need = until == null ? 0 : until;
     let pages = 0, end = false, cov = Infinity, joined = false, cursor = '', lastCur = '';
     const page = async (cur) => {
@@ -9323,6 +9324,8 @@
         const x = saleParse(m);
         if (!x) return;
         if (x.ts) old = Math.min(old, x.ts);
+        const ic = dsUrl(m.originator && m.originator.usericon);
+        if (ic && x.who && x.kind !== 'other') av[x.who] = ic; // аватарка — и у уже собранных: могла смениться
         if (known.has(x.id)) return;
         known.add(x.id);
         if (x.kind === 'sale') got.push({ id: x.id, ts: x.ts, k: 's', who: x.who, t: dsUnent(x.title), u: dsUrl(x.url), th: dsUrl(x.thumb), $: +x.profit || 0 });
@@ -9369,10 +9372,107 @@
     const seen = new Set();
     const items = got.concat(have ? have.items.filter((x) => overlap || x.ts >= cov) : [])
       .filter((x) => (seen.has(x.id) ? false : seen.add(x.id))).sort((a, b) => b.ts - a.ts).slice(0, DS_SALE_CAP);
-    const d = { at: Date.now(), items, cov: end ? 0 : (cov === Infinity ? Date.now() : cov), end, cur: end ? '' : lastCur };
+    const avs = {};
+    items.forEach((x) => { if (x.who && av[x.who]) avs[x.who] = av[x.who]; });
+    const d = { at: Date.now(), items, cov: end ? 0 : (cov === Infinity ? Date.now() : cov), end, cur: end ? '' : lastCur, av: avs };
     dsKeep(dsSaleCache, 'daSales_', user, d);
     // собранное до ошибки сохранено — остальное можно догрузить
     return err ? Object.assign({ err }, d) : d;
+  }
+
+  // ---------- доходы: Studio → Earnings, таблица Transactions (суммы — как на странице доходов) ----------
+  async function dsEarnPage(off) {
+    const tok = W.__CSRF_TOKEN__;
+    if (!tok) throw new Error('нет токена DA — обновите страницу');
+    const r = await W.fetch('/_puppy/studio/earnings/init?init=false&limit=50&offset=' + off + '&da_minor_version=' + DA_V + '&csrf_token=' + encodeURIComponent(tok), { credentials: 'include', esQuiet: true });
+    let j = null;
+    try { j = await r.json(); } catch (e) { /* не JSON — страница ошибки */ }
+    if (!r.ok || !j || j.error || !Array.isArray(j.transactions)) {
+      const e = new Error((j && (j.errorDescription || j.error)) || 'HTTP ' + r.status); e.status = r.status; throw e;
+    }
+    return j;
+  }
+  // строка: k 's' — доход (Exclusives, Subscription…), 'o' — вывод или комиссия; st — Released / Pending / Refunded / Done
+  function dsTx(x) {
+    const e = x.earnings || {}, usd = parseFloat(e.usd);
+    return { id: 'e' + x.transactionId, ts: dsTime(x.transactionDate), k: x.transactionEntryType === 'debit' ? 'o' : 's', ty: String(x.productType || ''), st: String(x.status || ''),
+      t: dsUnent(x.productName || ''), u: dsUrl(x.productUrl), $: Number.isFinite(usd) ? usd : 0 };
+  }
+  async function dsEarnFetch(user, until, onStep) {
+    const prev = dsEarnLoad(user), have = prev && prev.items.length ? prev : null;
+    const known = new Set(have ? have.items.map((x) => x.id) : []), got = [];
+    const need = until == null ? 0 : until;
+    let pages = 0, end = false, cov = Infinity, joined = false, off = 0, err = null;
+    const page = async (o) => {
+      const j = await dsEarnPage(o); pages++;
+      let old = Infinity, fresh = 0;
+      j.transactions.forEach((x) => {
+        const t = dsTx(x);
+        if (t.ts) old = Math.min(old, t.ts);
+        if (known.has(t.id)) return;
+        known.add(t.id); got.push(t); fresh++;
+      });
+      onStep(pages, got.filter((x) => x.k === 's').length);
+      return { old, fresh, n: j.transactions.length, next: j.hasMore && j.transactions.length ? (+j.nextOffset || o + j.transactions.length) : -1 };
+    };
+    // свежее — пока не встретим уже собранные строки или не дойдём до начала периода
+    try {
+      while (pages < DS_EARN_PAGES && !dsState.stop) {
+        const pg = await page(off);
+        cov = Math.min(cov, pg.old);
+        if (pg.next < 0) { end = true; cov = 0; break; }
+        off = pg.next;
+        if (have && pg.fresh < pg.n) { joined = true; break; }
+        if (!have && pg.old < need) break;
+        await sleep(400 + Math.random() * 300);
+      }
+    } catch (e) { err = e; }
+    if (err && (cov === Infinity || (have && !joined))) throw err;
+    if (joined) { cov = Math.min(cov, have.cov); end = end || !!have.end; }
+    // вглубь: старые строки сдвинулись на число новых — начинаем чуть раньше, повторы отсеются
+    if (!err && !end && need < cov && pages < DS_EARN_PAGES && !dsState.stop) {
+      let o = joined ? Math.max(0, got.length + have.items.length - 10) : off;
+      try {
+        while (pages < DS_EARN_PAGES && !dsState.stop && need < cov) {
+          await sleep(400 + Math.random() * 300);
+          const pg = await page(o);
+          if (pg.old < cov) cov = pg.old;
+          if (pg.next < 0) { end = true; cov = 0; break; }
+          o = pg.next;
+        }
+      } catch (e) { err = e; }
+    }
+    const overlap = !!have && (joined || cov <= have.at);
+    if (overlap && !joined) { cov = Math.min(cov, have.cov); end = end || !!have.end; }
+    const seen = new Set();
+    let items = got.concat(have ? have.items.filter((x) => overlap || x.ts >= cov) : [])
+      .filter((x) => (seen.has(x.id) ? false : seen.add(x.id))).sort((a, b) => b.ts - a.ts);
+    if (items.length > DS_EARN_CAP) { items = items.slice(0, DS_EARN_CAP); cov = items[items.length - 1].ts; end = false; }
+    const d = { at: Date.now(), items, cov: end ? 0 : (cov === Infinity ? Date.now() : cov), end };
+    dsKeep(dsEarnCache, 'daEarn_', user, d);
+    return err ? Object.assign({ err }, d) : d;
+  }
+  // что показываем: суммы — из Earnings; кто купил и картинка — из уведомления о той же работе (ближайшего по времени); Points в подарок — из уведомлений
+  function dsSalesView(me) {
+    const E = dsEarnLoad(me), N = dsSalesLoad(me);
+    if (!E) return N;
+    const G = dsLoad(me), gth = new Map(), byK = new Map(), used = new Set(), items = [];
+    if (G) G.items.forEach((x) => { if (x.u && x.th) gth.set(x.u.toLowerCase(), x.th); });
+    const put = (k, n) => { if (!k) return; const a = byK.get(k); if (a) a.push(n); else byK.set(k, [n]); };
+    if (N) N.items.forEach((n) => { if (n.k === 's') { put(n.u && n.u.toLowerCase(), n); put(String(n.t || '').toLowerCase(), n); } });
+    E.items.forEach((x) => {
+      if (x.k !== 's') { items.push(x); return; }
+      if (/refund/i.test(x.st)) return; // вернули деньги — не доход
+      let best = null;
+      [x.u && x.u.toLowerCase(), String(x.t || '').toLowerCase()].forEach((k) => (k && byK.get(k) || []).forEach((n) => {
+        const dt = Math.abs(n.ts - x.ts);
+        if (!used.has(n.id) && dt < 3 * DS_DAY && (!best || dt < Math.abs(best.ts - x.ts))) best = n;
+      }));
+      if (best) used.add(best.id);
+      items.push(Object.assign({}, x, { who: best ? best.who : '', th: (best && best.th) || gth.get((x.u || '').toLowerCase()) || '' }));
+    });
+    if (N) N.items.forEach((x) => { if (x.k === 'g') items.push(x); });
+    return { at: E.at, items, cov: E.cov, end: E.end, earn: true, av: (N && N.av) || {} };
   }
 
   // ---------- подсчёт ----------
@@ -9465,7 +9565,9 @@
     k.gapFrom = !r.all && !d.full && r.from < old ? old : 0;
     k.cutAll = r.all && !d.full && d.total > d.items.length ? d.items.length : 0;
     const sl = S ? S.items.filter((x) => r.all || inR(x.ts)) : [], sales = sl.filter((x) => x.k === 's'), gifts = sl.filter((x) => x.k === 'g');
-    k.sales = { has: !!S, n: sales.length, sum: dsSum(sales, (x) => x.$ || 0), list: sales, gn: gifts.length, pts: dsSum(gifts, (x) => x.pts || 0), gifts,
+    const outs = sl.filter((x) => x.k === 'o'), pend = sales.filter((x) => /pend/i.test(x.st || ''));
+    k.sales = { has: !!S, earn: !!(S && S.earn), n: sales.length, sum: dsSum(sales, (x) => x.$ || 0), list: sales, gn: gifts.length, pts: dsSum(gifts, (x) => x.pts || 0), gifts,
+      outs, pend: dsSum(pend, (x) => x.$ || 0), av: (S && S.av) || {}, noSum: !!(S && !S.earn && sales.length && !sales.some((x) => x.$)),
       gap: S && !S.end && (r.all || r.from < S.cov) ? S.cov : 0 };
     // прошлый период такой же длины
     k.prev = null; k.prevSales = null;
@@ -9518,7 +9620,7 @@
     }
     if (k.sales.n) {
       const per = k.count ? Math.max(1, Math.round(k.count / k.sales.n)) : 0;
-      out.push(['💵', 'Продажи: <b>' + k.sales.n + ' ' + dsPl(k.sales.n, 'продажа', 'продажи', 'продаж') + ' на ' + dsMoney(k.sales.sum) + '</b>' + (per ? ' — 1 на ' + per + ' ' + dsPl(per, 'работу', 'работы', 'работ') : '')]);
+      out.push(['💵', 'Продажи: <b>' + k.sales.n + ' ' + dsPl(k.sales.n, 'продажа', 'продажи', 'продаж') + (k.sales.noSum ? '' : ' на ' + dsMoney(k.sales.sum)) + '</b>' + (per ? ' — 1 на ' + per + ' ' + dsPl(per, 'работу', 'работы', 'работ') : '')]);
     }
     if (k.sales.pts) out.push(['🎁', 'Подарили <b>' + k.sales.pts + ' Points</b> — ' + k.sales.gn + ' ' + dsPl(k.sales.gn, 'подарок', 'подарка', 'подарков')]);
     const w0 = k.weak[0];
@@ -9553,6 +9655,8 @@
   .ds-who{display:flex;align-items:center;gap:11px}
   .ds-av{flex:none;width:44px;height:44px;border-radius:15px;display:grid;place-items:center;font-size:19px;font-weight:800;color:#fff;background:var(--grad);
     box-shadow:inset 0 1px 0 rgba(255,255,255,.45),inset 0 -6px 12px rgba(0,0,0,.18),0 8px 18px -6px rgba(var(--a1rgb),.8);transform:rotate(-4deg)}
+  .ds-av.im{padding:2.5px}
+  .ds-av img{width:100%;height:100%;display:block;object-fit:cover;border-radius:13px;background:rgba(0,0,0,.25)}
   .ds-h{flex:1;min-width:0}
   .ds-h b{display:block;font-size:17px;font-weight:780;letter-spacing:-.02em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .ds-h small{display:block;margin-top:1px;font-size:11.5px;color:var(--sub);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
@@ -9709,6 +9813,11 @@
   .ds-in b{font-weight:750}
   /* ---- продажи ---- */
   .ds-kpis.sm{margin:0 0 12px}
+  .ds-outs div{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 2px;border-top:.5px solid var(--line);font-size:12.5px}
+  .ds-outs div:first-child{border-top:0}
+  .ds-outs small{color:var(--sub);font-weight:650}
+  .ds-outs b{font-weight:760;font-variant-numeric:tabular-nums;color:var(--sub)}
+  .ds-outs b.pd{color:var(--amber,#ffb340)}
   .ds-kpis.sm .ds-k{min-height:84px;padding-bottom:10px}
   .ds-kpis.sm .ds-kv{font-size:19px}
   .ds-buy{display:flex;flex-wrap:wrap;gap:6px}
@@ -9717,6 +9826,7 @@
   .ds-buy a:hover{background:var(--track);transform:translateY(-1px)}
   .ds-buy .av{width:24px;height:24px;border-radius:50%;display:grid;place-items:center;font-size:11px;font-weight:800;color:#fff;
     background:linear-gradient(150deg,hsl(var(--h) 80% 62%),hsl(calc(var(--h) + 45) 72% 45%));box-shadow:inset 0 1px 0 rgba(255,255,255,.35)}
+  .ds-buy img.av{display:block;object-fit:cover;background:var(--track)}
   .ds-buy small{font-size:10.5px;color:var(--sub);font-weight:600}
   .ds-buy small b{color:#2fd39c}
   /* ---- подсказка при наведении ---- */
@@ -9825,6 +9935,10 @@
       : '<b class="ph' + (cls ? ' ' + cls : '') + '" style="--h:' + dsHue(x.t) + '">' + l + '</b>';
   }
   // битая картинка (ссылка устарела) — цветной квадрат с буквой
+  const dsAvi = (who, url) => {
+    const l = dsE(String(who || '?').charAt(0).toUpperCase());
+    return url ? '<img class="av" src="' + dsE(url) + '" alt="" loading="lazy" data-l="' + l + '">' : '<b class="av" style="--h:' + dsHue(who) + '">' + l + '</b>';
+  };
   function dsFixImgs(root) {
     root.querySelectorAll('img[data-l]').forEach((im) => {
       im.onerror = () => { const b = document.createElement('b'); b.className = ((im.getAttribute('class') || '') + ' ph').trim(); b.textContent = im.dataset.l; b.style.setProperty('--h', dsHue(im.dataset.l)); im.replaceWith(b); };
@@ -9847,13 +9961,13 @@
   }
   function dsKpi(c, ic, v, f, label, delta, spark, tip, i) {
     return '<div class="ds-k ds-tilt" data-c="' + c + '" style="animation-delay:' + (i * 60) + 'ms"' + (tip ? ' data-tip="' + dsE(tip) + '"' : '') + '>' + spark
-      + '<span class="ds-ki">' + ic + '</span>' + delta + '<b class="ds-kv" data-cu="' + v + '" data-f="' + f + '">' + (f === 'money' ? dsMoney(v) : f === 'int' ? Math.round(v) : dsN(v)) + '</b>'
+      + '<span class="ds-ki">' + ic + '</span>' + delta + '<b class="ds-kv" data-cu="' + v + '" data-f="' + f + '">' + (f === 'dash' ? '—' : f === 'money' ? dsMoney(v) : f === 'int' ? Math.round(v) : dsN(v)) + '</b>'
       + '<span class="ds-kl">' + dsE(label) + '</span></div>';
   }
   function dsCountUp(root) {
     const els = [...root.querySelectorAll('[data-cu]')];
     if (!els.length) return;
-    const fmt = (el, v) => (el.dataset.f === 'money' ? dsMoney(v) : el.dataset.f === 'int' ? String(Math.round(v)) : dsN(v));
+    const fmt = (el, v) => (el.dataset.f === 'dash' ? '—' : el.dataset.f === 'money' ? dsMoney(v) : el.dataset.f === 'int' ? String(Math.round(v)) : dsN(v));
     if (dsCalm()) { els.forEach((el) => { el.textContent = fmt(el, +el.dataset.cu); }); return; }
     const t0 = performance.now(), D = 950;
     const step = (t) => {
@@ -9978,18 +10092,18 @@
   }
   function dsTabSale(k) {
     const s = k.sales;
-    if (!s.has) return '<div class="ds-empty"><div class="big">💵</div><b>Продажи ещё не собраны</b>Нажмите «Обновить» — скрипт пролистает уведомления о продажах (Transactions) и посчитает, что покупают</div>';
+    if (!s.has) return '<div class="ds-empty"><div class="big">💵</div><b>Продажи ещё не собраны</b>Нажмите «Обновить» — скрипт прочитает доходы из Studio → Earnings и посчитает, что покупают</div>';
     const pd = k.prevSales;
     let h = '<div class="ds-kpis sm">'
-      + dsKpi('s', DS_I.s, s.sum, 'money', 'заработано', dsDelta(s.sum, pd && pd.sum), '', '', 0)
+      + dsKpi('s', DS_I.s, s.sum, s.noSum ? 'dash' : 'money', s.noSum ? 'суммы не прочитались' : 'заработано', s.noSum ? '' : dsDelta(s.sum, pd && pd.sum), '', s.noSum ? 'Нажмите «Обновить»: суммы берутся из Studio → Earnings' : '', 0)
       + dsKpi('w', DS_I.b, s.n, 'int', dsPl(s.n, 'продажа', 'продажи', 'продаж'), dsDelta(s.n, pd && pd.n), '', '', 1)
-      + dsKpi('f', DS_I.t, s.n ? s.sum / s.n : 0, 'money', 'средний чек', '', '', '', 2)
+      + dsKpi('f', DS_I.t, s.n ? s.sum / s.n : 0, s.noSum ? 'dash' : 'money', 'средний чек', '', '', '', 2)
       + dsKpi('v', DS_I.g, s.pts, 'int', 'Points в подарок' + (s.gn ? ' · ' + s.gn : ''), '', '', '', 3) + '</div>';
     if (!s.n && !s.gn) return h + '<div class="ds-empty"><div class="big">🛍️</div><b>' + dsE(dsPerWord()[0].toUpperCase() + dsPerWord().slice(1)) + ' продаж не было</b>Как только кто-то купит — появится здесь. Звук «Продано» включается в «Инструментах»</div>';
     const S = k.series;
     if (s.n) {
       h += '<div class="ds-card"><div class="ds-ct"><b>Продажи ' + (S.unit === 'd' ? 'по дням' : S.unit === 'w' ? 'по неделям' : 'по месяцам') + '</b><small>' + dsE(dsPerWord()) + '</small></div>'
-        + dsBars(S.B.map((b) => ({ v: b.s, tip: [dsBLab(b, S.unit), b.sn ? b.sn + ' ' + dsPl(b.sn, 'продажа', 'продажи', 'продаж') + ' · ' + dsMoney(b.s) : 'продаж не было'] })), 'money', 96)
+        + dsBars(S.B.map((b) => ({ v: s.noSum ? b.sn : b.s, tip: [dsBLab(b, S.unit), b.sn ? b.sn + ' ' + dsPl(b.sn, 'продажа', 'продажи', 'продаж') + ' · ' + dsMoney(b.s) : 'продаж не было'] })), 'money', 96)
         + '<div class="ds-ax">' + [...new Set([0, Math.round((S.B.length - 1) / 2), S.B.length - 1])].map((i) => '<span>' + dsE(dsBLab(S.B[i], S.unit)) + '</span>').join('') + '</div></div>';
       const byT = new Map();
       s.list.forEach((x) => {
@@ -10000,33 +10114,48 @@
       const top = [...byT.values()].sort((a, b) => b.s - a.s || b.n - a.n).slice(0, 8);
       h += '<div class="ds-card"><div class="ds-ct"><b>Что покупают</b><small>' + byT.size + ' ' + dsPl(byT.size, 'работа', 'работы', 'работ') + '</small></div><div class="ds-list">'
         + top.map((x, i) => '<a ' + (x.u ? 'href="' + dsE(x.u) + '" target="_blank" rel="noopener"' : '') + ' style="animation-delay:' + (i * 40) + 'ms"><i>' + (i + 1) + '</i>' + dsThumb(x)
-          + '<span>' + dsE(x.t || 'Без названия') + '</span>' + (x.n > 1 ? '<small>×' + x.n + '</small>' : '') + '<small class="m">' + dsMoney(x.s) + '</small></a>').join('') + '</div></div>';
+          + '<span>' + dsE(x.t || 'Без названия') + '</span>' + (x.n > 1 ? '<small>×' + x.n + '</small>' : '') + (s.noSum ? '' : '<small class="m">' + dsMoney(x.s) + '</small>') + '</a>').join('') + '</div></div>';
       const byW = new Map();
       s.list.forEach((x) => { if (!x.who) return; const g = byW.get(x.who) || { who: x.who, n: 0, s: 0 }; g.n++; g.s += x.$ || 0; byW.set(x.who, g); });
       const buyers = [...byW.values()].sort((a, b) => b.n - a.n || b.s - a.s).slice(0, 12), rep = [...byW.values()].filter((g) => g.n > 1).length;
       if (buyers.length) {
         h += '<div class="ds-card"><div class="ds-ct"><b>Покупатели</b><small>' + byW.size + (rep ? ' · вернулись ' + rep : '') + '</small></div><div class="ds-buy">'
-          + buyers.map((g, i) => '<a href="https://www.deviantart.com/' + encodeURIComponent(g.who) + '" target="_blank" rel="noopener" style="animation-delay:' + (i * 30) + 'ms"><b class="av" style="--h:' + dsHue(g.who) + '">'
-            + dsE(g.who[0].toUpperCase()) + '</b>' + dsE(g.who) + '<small>' + (g.n > 1 ? '×' + g.n + ' · ' : '') + '<b>' + dsMoney(g.s) + '</b></small></a>').join('') + '</div></div>';
+          + buyers.map((g, i) => '<a href="https://www.deviantart.com/' + encodeURIComponent(g.who) + '" target="_blank" rel="noopener" style="animation-delay:' + (i * 30) + 'ms">' + dsAvi(g.who, s.av[g.who]) + dsE(g.who) + '<small>' + (g.n > 1 ? '×' + g.n + (s.noSum ? '' : ' · ') : '') + (s.noSum ? '' : '<b>' + dsMoney(g.s) + '</b>') + '</small></a>').join('') + '</div></div>';
       }
       const sw = dsWords(s.list, (x) => x.$ || 0, 2).sort((a, b) => b.s - a.s || b.n - a.n).slice(0, 10);
-      if (sw.length) h += '<div class="ds-card"><div class="ds-ct"><b>Темы, которые продаются</b><small>по словам из названий</small></div>' + dsThRows(sw, Math.max(...sw.map((t) => t.s)), 0, 'money', true) + '</div>';
+      if (sw.length && !s.noSum) h += '<div class="ds-card"><div class="ds-ct"><b>Темы, которые продаются</b><small>по словам из названий</small></div>' + dsThRows(sw, Math.max(...sw.map((t) => t.s)), 0, 'money', true) + '</div>';
     }
     if (s.gn) {
       const byG = new Map();
       s.gifts.forEach((x) => { const g = byG.get(x.who) || { who: x.who, n: 0, p: 0 }; g.n++; g.p += x.pts || 0; byG.set(x.who, g); });
       h += '<div class="ds-card"><div class="ds-ct"><b>Подарили Points</b><small>' + s.pts + ' pts</small></div><div class="ds-buy">'
-        + [...byG.values()].sort((a, b) => b.p - a.p).slice(0, 12).map((g) => '<a href="https://www.deviantart.com/' + encodeURIComponent(g.who) + '" target="_blank" rel="noopener"><b class="av" style="--h:' + dsHue(g.who) + '">'
-          + dsE(g.who[0].toUpperCase()) + '</b>' + dsE(g.who) + '<small><b>' + g.p + '</b> pts</small></a>').join('') + '</div></div>';
+        + [...byG.values()].sort((a, b) => b.p - a.p).slice(0, 12).map((g) => '<a href="https://www.deviantart.com/' + encodeURIComponent(g.who) + '" target="_blank" rel="noopener">' + dsAvi(g.who, s.av[g.who]) + dsE(g.who) + '<small><b>' + g.p + '</b> pts</small></a>').join('') + '</div></div>';
     }
-    h += '<p class="ds-cap">Из уведомлений DA о продажах (Transactions). Если уведомления удаляли — этих продаж здесь не будет</p>';
+    if (s.outs.length || s.pend) {
+      const OT = (t) => (/fee/i.test(t) ? 'Комиссия за вывод' : /paypal/i.test(t) ? 'Вывод на PayPal' : /stripe/i.test(t) ? 'Вывод на Stripe' : /points/i.test(t) ? 'Перевод в Points' : t || 'Списание');
+      const byO = new Map();
+      s.outs.forEach((x) => { const t = OT(x.ty), g = byO.get(t) || { t, n: 0, s: 0 }; g.n++; g.s += x.$ || 0; byO.set(t, g); });
+      h += '<div class="ds-card"><div class="ds-ct"><b>Вывод денег</b><small>' + dsE(dsPerWord()) + '</small></div><div class="ds-outs">'
+        + (s.pend ? '<div><span>⏳ Ждёт зачисления</span><b class="pd">' + dsMoney(s.pend) + '</b></div>' : '')
+        + [...byO.values()].map((g) => '<div><span>' + dsE(g.t) + (g.n > 1 ? ' <small>×' + g.n + '</small>' : '') + '</span><b>−' + dsMoney(Math.abs(g.s)) + '</b></div>').join('') + '</div></div>';
+    }
+    h += '<p class="ds-cap">' + (s.earn ? 'Суммы — из Studio → Earnings, как на странице доходов. Покупатели и Points в подарок — из уведомлений: если их удаляли, у старых продаж покупателя не будет'
+      : 'Из уведомлений DA о продажах (Transactions). Если уведомления удаляли — этих продаж здесь не будет') + '</p>';
     return h;
   }
 
   // ---------- отрисовка ----------
   function dsPaintHead() {
     const me = aiMe(), d = dsLoad(me);
-    dsQ('#dsAv').textContent = (me || '?')[0].toUpperCase();
+    const avb = dsQ('#dsAv'), hi = document.querySelector('header a[data-username] img'), ha = hi && hi.closest('a[data-username]');
+    const src = hi && me && String(ha.getAttribute('data-username') || '').toLowerCase() === me.toLowerCase() ? dsUrl(hi.currentSrc || hi.src) : '';
+    if (src && src !== dsState.avBad) {
+      if (avb.dataset.src !== src) {
+        avb.dataset.src = src; avb.classList.add('im');
+        avb.innerHTML = tH('<img src="' + dsE(src) + '" alt="">');
+        avb.firstChild.onerror = () => { dsState.avBad = src; avb.dataset.src = ''; avb.classList.remove('im'); avb.textContent = (me || '?')[0].toUpperCase(); };
+      }
+    } else if (!avb.dataset.src) avb.textContent = (me || '?')[0].toUpperCase();
     dsQ('#dsTitle').textContent = 'Что заходит' + (me ? ' у ' + me : '');
     dsQ('#dsInfo').textContent = d ? 'Обновлено ' + dsAgo(d.at) + ' · собрано ' + d.items.length + ' ' + dsPl(d.items.length, 'работа', 'работы', 'работ') + (d.full ? '' : ' из ' + d.total)
       : 'Просмотры, фавы и продажи ваших работ';
@@ -10039,7 +10168,7 @@
   function dsPaint() {
     if (!dsCard) return;
     dsPaintHead();
-    const me = aiMe(), d = dsLoad(me), S = dsSalesLoad(me), body = dsQ('#dsBody'), tabs = dsQ('#dsTabs');
+    const me = aiMe(), d = dsLoad(me), S = dsSalesView(me), body = dsQ('#dsBody'), tabs = dsQ('#dsTabs');
     dsState.best = null;
     if (!d) {
       dsQ('#dsKpis').innerHTML = tH(''); dsQ('#dsCover').innerHTML = tH(''); tabs.hidden = true; dsState.k = null;
@@ -10056,7 +10185,7 @@
       dsKpi('w', DS_I.w, k.count, 'int', dsPl(k.count, 'работа', 'работы', 'работ') + ' ' + word, dsDelta(k.count, pd && pd.count), dsSpark(B.map((b) => b.n), 'dsSpW'), pd ? pw + ': ' + pd.count : '', 0)
       + dsKpi('f', DS_I.f, k.avgF, 'n', 'фав на работу', dsDelta(k.avgF, pd && pd.avgF), dsSpark(B.map((b) => (b.n ? b.f / b.n : null)), 'dsSpF'), 'Всего ' + dsN(k.sumF) + ' фав' + (pd ? ' · ' + pw + ': ' + dsN(pd.avgF) : ''), 1)
       + dsKpi('v', DS_I.v, k.avgV, 'n', 'просмотров на работу', dsDelta(k.avgV, pd && pd.avgV), dsSpark(B.map((b) => (b.n ? b.v / b.n : null)), 'dsSpV'), 'Всего ' + dsN(k.sumV) + ' просмотров' + (pd ? ' · ' + pw + ': ' + dsN(pd.avgV) : ''), 2)
-      + dsKpi('s', DS_I.s, k.sales.sum, 'money', k.sales.has ? k.sales.n + ' ' + dsPl(k.sales.n, 'продажа', 'продажи', 'продаж') : 'продажи — «Обновить»',
+      + dsKpi('s', DS_I.s, k.sales.sum, k.sales.noSum ? 'dash' : 'money', k.sales.has ? k.sales.n + ' ' + dsPl(k.sales.n, 'продажа', 'продажи', 'продаж') : 'продажи — «Обновить»',
         dsDelta(k.sales.sum, k.prevSales && k.prevSales.sum), dsSpark(B.map((b) => b.s), 'dsSpS'), k.prevSales ? pw + ': ' + dsMoney(k.prevSales.sum) : '', 3));
     dsCountUp(kp);
     // собрано меньше, чем нужно периоду
@@ -10084,7 +10213,7 @@
 
   // ---------- календарь «Свой период» (как в программе): месяц, отрезок подсвечен, точки — дни с работами и продажами ----------
   function dsAct() {
-    const me = aiMe(), d = dsLoad(me), S = dsSalesLoad(me), arts = {}, cash = {};
+    const me = aiMe(), d = dsLoad(me), S = dsSalesView(me), arts = {}, cash = {};
     if (d) d.items.forEach((x) => { if (x.p) { const k = dsIso(new Date(x.p)); arts[k] = (arts[k] || 0) + 1; } });
     if (S) S.items.forEach((x) => { if (x.k === 's') { const k = dsIso(new Date(x.ts)); cash[k] = (cash[k] || 0) + (x.$ || 0); } });
     return { arts, cash };
@@ -10215,12 +10344,19 @@
       dsKeep(dsCache, 'daStats_', me, dsSlim({ user: me, at: more && prevD ? prevD.at : Date.now(), total: full ? all.length : Math.max(res.total, all.length, prevD ? prevD.total : 0), full, items: all.slice(0, DS_CAP) }));
       dsPaint();
     }
-    // продажи
-    let S = null;
+    // доходы из Earnings — там суммы; потом уведомления — там покупатели и Points в подарок
+    let E = null, S = null, eErr = null;
     if (!dsState.stop) {
       try {
-        dsStatus('Собираю продажи из уведомлений…', 'run');
-        S = await dsSalesFetch(me, until, (p, n) => { dsStatus('Собираю продажи · ' + p + ' ' + dsPl(p, 'страница', 'страницы', 'страниц') + ' уведомлений' + (n ? ' · новых продаж: ' + n : ''), 'run'); dsProg(0.7 + Math.min(0.29, p / 30 * 0.29)); });
+        dsStatus('Собираю доходы из Studio → Earnings…', 'run');
+        E = await dsEarnFetch(me, until, (p, n) => { dsStatus('Собираю доходы · ' + p + ' ' + dsPl(p, 'страница', 'страницы', 'страниц') + ' Earnings' + (n ? ' · новых продаж: ' + n : ''), 'run'); dsProg(0.7 + Math.min(0.15, p / 20 * 0.15)); });
+      } catch (e) { eErr = e; }
+      if (E && E.err) eErr = E.err;
+    }
+    if (!dsState.stop) {
+      try {
+        dsStatus('Смотрю покупателей в уведомлениях…', 'run');
+        S = await dsSalesFetch(me, until, (p) => { dsStatus('Смотрю покупателей · ' + p + ' ' + dsPl(p, 'страница', 'страницы', 'страниц') + ' уведомлений', 'run'); dsProg(0.85 + Math.min(0.14, p / 30 * 0.14)); });
       } catch (e) { sErr = e; }
       if (S && S.err) { sErr = S.err; }
     }
@@ -10231,9 +10367,11 @@
     if (!d) { dsStatus(gErr ? 'Не получилось собрать: ' + why(gErr) : stopped ? 'Остановлено' : 'В галерее нет опубликованных работ — считать пока нечего', stopped ? '' : 'err'); return; }
     const k = dsState.k, n = d.items.length;
     const parts = [(stopped ? 'Остановлено — ' : gErr ? 'DA ответил ошибкой на середине — ' : 'Готово: ') + 'собрано ' + n + ' ' + dsPl(n, 'работа', 'работы', 'работ')];
-    if (S) parts.push((S.items.filter((x) => x.k === 's').length) + ' ' + dsPl(S.items.filter((x) => x.k === 's').length, 'продажа', 'продажи', 'продаж'));
-    if (sErr) parts.push((S ? 'продажи собраны не до конца — DA ответил ошибкой: ' : 'продажи не загрузились: ') + why(sErr));
-    dsStatus(parts.join(' · ') + (k && k.count ? ' · ' + dsPerWord() + ' ' + k.count + ' ' + dsPl(k.count, 'работа', 'работы', 'работ') : ''), gErr || sErr ? 'err' : stopped ? '' : 'ok');
+    const V = dsSalesView(me);
+    if (V) parts.push('продажи ' + (V.end ? 'за всё время' : 'с ' + dsDayStr(dsIso(new Date(V.cov)))));
+    if (eErr) parts.push((E ? 'доходы собраны не до конца — DA ответил ошибкой: ' : 'доходы из Earnings не загрузились (суммы могут быть пустыми): ') + why(eErr));
+    if (sErr) parts.push((S ? 'покупатели собраны не до конца: ' : 'покупатели не загрузились: ') + why(sErr));
+    dsStatus(parts.join(' · ') + (k && k.count ? ' · ' + dsPerWord() + ' ' + k.count + ' ' + dsPl(k.count, 'работа', 'работы', 'работ') : ''), gErr || eErr || sErr ? 'err' : stopped ? '' : 'ok');
   }
   // «В планировщик»: лучшие часы — в «Время с … до …» (режим «С интервалом») или списком (режим «По времени»)
   function dsUseBest() {
