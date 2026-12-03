@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.10
+// @version      1.15.11
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -2984,6 +2984,7 @@
       [...daysBox.children].forEach((b, i) => b.setAttribute('aria-pressed', String(!!sch.days[i])));
       drawTimes(); paintMode(); render();
     }
+    schState.sync = syncSch;
     function applyPreset(p) {
       if (schRunning) return status('Сначала остановите планировщик', 'err');
       Object.assign(sch, JSON.parse(JSON.stringify(p.data)));
@@ -4056,6 +4057,7 @@
   .ico.violet{background:linear-gradient(160deg,rgba(var(--a2rgb),.7),var(--a2))}
   .ico.gray{background:linear-gradient(160deg,#9a9aa2,#6e6e76)}
   .ico.red{background:linear-gradient(160deg,#ff6a60,#ff453a)}
+  .ico.green{background:linear-gradient(160deg,#5ee38a,#22c55e)}
   .lt{flex:1;min-width:0;display:flex;flex-direction:column}
   .lt b{font-size:13.5px;font-weight:500}
   .lrow.arm .lt b{color:var(--err)}
@@ -4754,6 +4756,10 @@
             <button class="lrow" id="bdRow" title="Ламы, тортики и подписки в ответ всем из уведомлений">
               <span class="ico amber"><svg viewBox="0 0 24 24"><rect x="4" y="9" width="16" height="11" rx="2"/><path d="M12 9v11M4 13h16M12 9c-1.5-3-5.5-4-6-1.5S9.5 9 12 9zm0 0c1.5-3 5.5-4 6-1.5S14.5 9 12 9z"/></svg></span>
               <span class="lt"><b>Бейджи и подписки</b><small>Ламы, тортики и подписки в ответ всем из уведомлений</small></span>${CHEV}
+            </button>
+            <button class="lrow" id="dsRow" title="Что заходит у ваших работ: темы, топ работ и лучшее время выхода — только читает галерею">
+              <span class="ico green"><svg viewBox="0 0 24 24"><path d="M4 19.5h16"/><path d="M7 16v-4.5M12 16V6.5M17 16v-7"/></svg></span>
+              <span class="lt"><b>Статистика</b><small>Что заходит: темы, топ работ, лучшее время выхода</small></span>${CHEV}
             </button>
             <button class="lrow" id="cmRow" title="Лайки, бесплатные бейджи и ответы всем комментариям на этой странице">
               <span class="ico violet"><svg viewBox="0 0 24 24"><path d="M4.5 5.5h15v10h-8l-4.5 3.5v-3.5h-2.5z"/><path d="M8.5 10.5h7"/></svg></span>
@@ -5484,6 +5490,7 @@
     calTile.onclick = startCalib;
     hlTile.onclick = () => highlight();
     $('#bdRow').onclick = () => bdOpen();
+    $('#dsRow').onclick = () => dsOpen();
     $('#cmRow').onclick = () => { if (!ai.on) { status('Сначала включите «Помощник ответов» выше', 'err'); return; } aiOpen('bulk'); };
     $('#fbRow').onclick = () => fbOpen();
 
@@ -5917,6 +5924,7 @@
     // помощник и раздача бейджей — отдельные окна: их сбой не должен ломать основную панель
     try { aiInit(); } catch (e) { console.error('[EmoStudio] помощник ответов', e); }
     try { bdInit(); } catch (e) { console.error('[EmoStudio] раздача бейджей', e); }
+    try { dsInit(); } catch (e) { console.error('[EmoStudio] статистика', e); }
     try { layoutCards(); } catch (e) { console.error('[EmoStudio] свой интерфейс окон', e); }
     try { saleInit(); } catch (e) { console.error('[EmoStudio] продажи', e); }
 
@@ -7165,7 +7173,7 @@
     for (const k in v) aiHost.style.setProperty(k, v[k]);
     const da = decoFor('ai'), db = decoFor('bd');
     cardTheme(aiCard, da); cardTheme(aiChip, da, true); cardTheme(aiSh.getElementById('aiSug'), da); cardTheme(aiSh.getElementById('fbCard'), da);
-    cardTheme(aiSh.getElementById('bdCard'), db);
+    cardTheme(aiSh.getElementById('bdCard'), db); cardTheme(aiSh.getElementById('dsCard'), db);
     if (typeof bdFrame !== 'undefined' && bdFrame) cardTheme(bdFrame, db, true);
   }
   // в подзаголовке — модель, которая реально отвечает (если выбранная не отвечала, скрипт перешёл на другую)
@@ -9131,6 +9139,385 @@
     bdCard.addEventListener('keydown', (e) => { if (e.key === 'Escape') { bdClose(); e.stopPropagation(); } });
     cardChrome(bdCard, bdQ('#bdHead'), bdQ('#bdMin'));
     setInterval(bdMountBtn, 1500);
+  }
+
+  // ======================================================================
+  //  СТАТИСТИКА: «Что заходит» — как в программе EmoStudio. Только читает свою галерею
+  //  (просмотры и фавы последних работ) и ничего на DA не меняет: темы из названий, топ работ,
+  //  лучшее время выхода и общий ход аккаунта. Собранное хранится, пока не нажмёте «Обновить»
+  // ======================================================================
+  const DS_STOP = new Set(('the and with girl boy her his in on of at a an to by for from into under over after before near my your its is be '
+    + 'anthro furry art ai adopt adoptable open closed amp quot nbsp').split(' '));
+  // сколько собирать: как в программе — последние 360 работ; кто выкладывает много (360 — это пара недель),
+  // тем дособираем до двух месяцев, чтобы «90 дней» и ход аккаунта считались не по огрызку, но не больше 1200
+  const DS_MAX = 360, DS_CAP = 1200, DS_DAYS = 60, DS_DAY = 86400000, DS_PERS = ['all', '7', '30', '90'];
+  // у каждого аккаунта своя статистика: { user, at, total, items: [{ id, t, v, f, c, p, u, th, m }] }.
+  // Читаем сохранённое только когда окно понадобилось — не на каждой странице DA
+  const dsCache = {};
+  const dsKey = (u) => String(u || '').toLowerCase();
+  function dsLoad(user) {
+    const k = dsKey(user);
+    if (!k) return null;
+    if (k in dsCache) return dsCache[k];
+    let d = null;
+    try { d = JSON.parse(GM_getValue('daStats_' + k, 'null')); } catch (e) { d = null; }
+    if (!d || typeof d !== 'object' || !Array.isArray(d.items) || !d.user) d = null;
+    return (dsCache[k] = d);
+  }
+  let dsPer = String(GM_getValue('daStatsPer', 'all'));
+  if (!DS_PERS.includes(dsPer)) dsPer = 'all';
+  const dsState = { busy: false, stop: false, best: null };
+
+  // «2026-11-20T18:00:03-0800» — в зоне нет двоеточия, Date.parse так не понимает
+  const dsTime = (s) => { const t = Date.parse(String(s || '').replace(/([+-]\d{2})(\d{2})$/, '$1:$2')); return Number.isFinite(t) ? t : 0; };
+  const dsE = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  const dsUrl = (u) => (/^https:\/\/[^\s"'<>]+$/.test(String(u || '')) ? String(u) : '');
+  const dsPl = (n, a, b, c) => { const m = Math.abs(n) % 100, k = m % 10; return m > 10 && m < 20 ? c : k === 1 ? a : k >= 2 && k <= 4 ? b : c; };
+  // 4.25 → «4.3», 87.6 → «88», 15400 → «15.4K»
+  const dsN = (v) => {
+    v = +v || 0;
+    if (v >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, '') + 'M';
+    if (v >= 1e4) return (v / 1e3).toFixed(v >= 1e5 ? 0 : 1).replace(/\.0$/, '') + 'K';
+    return v >= 100 ? String(Math.round(v)) : String(Math.round(v * 10) / 10);
+  };
+  const dsAgo = (at) => {
+    const m = Math.round((Date.now() - at) / 60000);
+    if (m < 1) return 'только что';
+    if (m < 60) return m + ' мин назад';
+    if (m < 24 * 60) return Math.round(m / 60) + ' ч назад';
+    try { return new Date(at).toLocaleString('ru-RU', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); } catch (e) { return new Date(at).toLocaleString(); }
+  };
+
+  // ---------- сбор: галерея по 24 работы, не торопясь — как человек листает ----------
+  // сколько всего нужно: 360, а если они моложе двух месяцев — по темпу выкладки до 60 дней (не больше 1200 и не больше, чем есть)
+  function dsGoal(items, total) {
+    const now = Date.now(), old = items.reduce((m, x) => (x.p && x.p < m ? x.p : m), now), days = (now - old) / DS_DAY;
+    const want = days > 1 ? Math.ceil(items.length / days * DS_DAYS) : DS_MAX;
+    return Math.max(1, Math.min(total || DS_CAP, DS_CAP, Math.max(DS_MAX, want)));
+  }
+  const dsUnent = (t) => String(t || '').replace(/&(amp|lt|gt|quot|#39);/g, (m, k) => ({ amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" }[k]));
+  async function dsFetch(user, items, onStep) {
+    let offset = 0, total = 0, goal = DS_MAX;
+    while (items.length < goal && !dsState.stop) {
+      const j = await saleApi('gallection/contents?username=' + encodeURIComponent(user) + '&type=gallery&order=newest&offset=' + offset + '&limit=24&all_folder=true');
+      total = Number(j.estimatedTotal) || total;
+      for (const r of j.results || []) {
+        if (!r || !r.deviationId || items.some((x) => x.id === String(r.deviationId))) continue;
+        const st = r.stats || {};
+        items.push({ id: String(r.deviationId), t: dsUnent(r.title), v: +st.views || 0, f: +st.favourites || 0, c: +st.comments || 0,
+          p: dsTime(r.publishedTime), u: dsUrl(r.url), th: dsUrl(saleThumb(r)), m: !!r.isMature });
+      }
+      goal = dsGoal(items, total);
+      onStep(Math.min(items.length, goal), goal);
+      if (!j.hasMore || !(j.results || []).length) break;
+      offset = Number(j.nextOffset) || offset + 24;
+      await sleep(500);
+    }
+    return { user, at: Date.now(), total: Math.max(total, items.length), items: items.slice(0, DS_CAP) };
+  }
+
+  // ---------- подсчёт ----------
+  // Возраст и периоды — от момента сбора: цифры в сохранённом — снимок на тот час, и «7 дней» — это 7 дней до него.
+  // Свежие работы (младше 3 дней) ещё набирали фавы — в средних и темах только «отстоявшиеся»
+  function dsSum(d, per) {
+    const now = d.at || Date.now();
+    const items = per === 'all' ? d.items : d.items.filter((x) => x.p && now - x.p <= per * DS_DAY);
+    const settled = items.filter((x) => !x.p || now - x.p >= 3 * DS_DAY), base = settled.length ? settled : items, n = base.length || 1;
+    const avgF = base.reduce((s, x) => s + x.f, 0) / n, avgV = base.reduce((s, x) => s + x.v, 0) / n;
+    // темы — по словам из названий: слово встречается хотя бы в нескольких работах — средние фавы этих работ
+    const words = new Map();
+    base.forEach((x) => {
+      new Set(x.t.toLowerCase().match(/[a-z]{3,}/g) || []).forEach((w) => {
+        if (DS_STOP.has(w)) return;
+        if (!words.has(w)) words.set(w, []);
+        words.get(w).push(x.f);
+      });
+    });
+    const minN = base.length >= 60 ? 4 : base.length >= 25 ? 3 : 2;
+    const th = [...words].filter(([, v]) => v.length >= minN).map(([w, v]) => ({ w, f: v.reduce((a, b) => a + b, 0) / v.length, n: v.length }))
+      .sort((a, b) => b.f - a.f || b.n - a.n);
+    // «заходят слабее» — заметно ниже среднего и только когда тем хватает, чтобы сравнивать
+    const weak = th.length >= 8 ? th.filter((t) => t.f < avgF * 0.8).slice(-6).reverse() : [];
+    const hot = th.filter((t) => !weak.includes(t)).slice(0, 14);
+    const top = items.slice().sort((a, b) => b.f - a.f || b.v - a.v).slice(0, 8);
+    return { count: items.length, fresh: items.length - settled.length, base: base.length, avgF, avgV, themes: hot, weak, top };
+  }
+  // по часу выхода (часы компьютера — как у планировщика): [сумма фавов, сколько работ] × 24
+  function dsHours(items, now) {
+    const out = Array.from({ length: 24 }, () => [0, 0]);
+    items.forEach((x) => {
+      if (!x.p || now - x.p < 3 * DS_DAY) return;
+      const h = new Date(x.p).getHours();
+      out[h][0] += x.f; out[h][1]++;
+    });
+    return out;
+  }
+  // лучшее окно: 3 часа подряд с самыми высокими средними фавами (в окне хотя бы 6 работ, начинается с часа, где выходило ≥2)
+  function dsBest(hours, width = 3, minN = 6) {
+    let best = null;
+    for (let h = 0; h < 24; h++) {
+      if (hours[h][1] < 2) continue;
+      let f = 0, n = 0;
+      for (let k = 0; k < width; k++) { f += hours[(h + k) % 24][0]; n += hours[(h + k) % 24][1]; }
+      if (n >= minN && (!best || f / n > best.avg)) best = { from: h, to: (h + width) % 24, avg: f / n, n, width };
+    }
+    if (!best) return null;
+    const total = hours.reduce((s, x) => s + x[1], 0), all = hours.reduce((s, x) => s + x[0], 0) / Math.max(1, total);
+    best.lift = all ? best.avg / all : 0; best.total = total;
+    return best;
+  }
+  // ход аккаунта: средние фавы работ 3–17 дней назад против 17–60 дней назад
+  function dsTrend(items, now) {
+    const r = [], b = [];
+    items.forEach((x) => {
+      if (!x.p) return;
+      const a = Math.floor((now - x.p) / DS_DAY);
+      if (a >= 3 && a < 17) r.push(x.f); else if (a >= 17 && a < 60) b.push(x.f);
+    });
+    if (r.length < 4 || b.length < 4) return null;
+    const ra = r.reduce((s, v) => s + v, 0) / r.length, ba = b.reduce((s, v) => s + v, 0) / b.length;
+    return { r: ra, b: ba, ch: ba ? ra / ba : null, n: [r.length, b.length] };
+  }
+
+  // ---------- окно ----------
+  const DS_CSS = `
+  .panel.ds{right:16px;top:84px}
+  .ds-top{display:flex;align-items:center;gap:10px;margin:2px 2px 10px}
+  .ds-h{flex:1;min-width:0}
+  .ds-h b{display:block;font-size:15px;font-weight:700;letter-spacing:-.01em;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  .ds-h small{display:block;margin-top:2px;font-size:11.5px;line-height:1.35;color:var(--sub)}
+  .ds .pbtn.main{flex:none;display:inline-flex;align-items:center;gap:6px;padding:7px 13px 7px 11px;font-size:12px;background:var(--grad);color:#fff;box-shadow:0 4px 12px -4px rgba(var(--amrgb),.6)}
+  .ds .pbtn.main.busy .ti{animation:spin 1s linear infinite}
+  .ds .ti{width:14px;height:14px;flex:none;fill:none;stroke:currentColor;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
+  .ds .ministats{margin-bottom:8px}
+  .ds .ms .num{font-size:19px}
+  .ds-note{margin:0 2px 10px;font-size:11px;line-height:1.4;color:var(--sub)}
+  .ds-trend{margin:0 0 10px;padding:8px 11px;border-radius:12px;font-size:12px;line-height:1.4;background:var(--tile);animation:rise .45s var(--spring)}
+  .ds-trend[data-k=up]{background:rgba(48,209,88,.13);box-shadow:inset 0 0 0 1px rgba(48,209,88,.3)}
+  .ds-trend[data-k=down]{background:rgba(255,69,58,.12);box-shadow:inset 0 0 0 1px rgba(255,69,58,.3)}
+  .ds-best{margin-bottom:12px;padding:10px 12px 9px;border-radius:14px;background:var(--group);box-shadow:inset 0 0 0 .5px var(--line)}
+  .ds-bt{display:flex;align-items:center;gap:8px}
+  .ds-bt>div{flex:1;min-width:0;font-size:12.5px;line-height:1.35}
+  .ds-bt b{font-weight:700}
+  .ds-bt small{display:block;margin-top:1px;color:var(--sub);font-size:11px}
+  .ds-bt .pbtn{flex:none;padding:6px 11px;font-size:11.5px}
+  .ds-hours{display:flex;align-items:flex-end;gap:2px;height:52px;margin-top:10px}
+  .ds-hours i{flex:1;min-height:3px;border-radius:3px 3px 1px 1px;background:var(--track);transform-origin:bottom;animation:dsBar .6s var(--spring) backwards}
+  .ds-hours i[data-on]{background:var(--grad)}
+  .ds-hours i[data-z]{opacity:.35}
+  @keyframes dsBar{from{transform:scaleY(0)}}
+  .ds-ax{display:flex;justify-content:space-between;margin-top:4px;font-size:9.5px;color:var(--sub)}
+  .ds-chips{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:12px}
+  .ds-chips span{display:inline-flex;align-items:center;gap:5px;padding:4px 9px;border-radius:99px;background:var(--tile);font-size:12px;font-weight:550;animation:chipIn .4s var(--spring) backwards}
+  .ds-chips span b{font-size:10.5px;font-weight:700;color:var(--amber)}
+  .ds-chips.hot span{background:rgba(var(--a1rgb),.15);box-shadow:inset 0 0 0 1px rgba(var(--a1rgb),.3)}
+  .ds-chips.weak span{opacity:.78}
+  .ds-chips.weak span b{color:var(--sub)}
+  .ds-chips small{font-size:11.5px;color:var(--sub)}
+  .ds-list{display:flex;flex-direction:column;gap:2px;margin-bottom:10px}
+  .ds-list a{display:flex;align-items:center;gap:8px;padding:4px 8px 4px 4px;border-radius:12px;color:inherit;text-decoration:none;font-size:12px;transition:background .25s;animation:rise .45s var(--spring) backwards}
+  .ds-list a:hover{background:var(--tile)}
+  .ds-list i{flex:none;width:15px;font-style:normal;font-size:11px;font-weight:700;color:var(--sub);text-align:center}
+  .ds-list img,.ds-list .ph{flex:none;width:34px;height:34px;border-radius:8px;object-fit:cover;background:var(--tile)}
+  .ds-list span{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:550}
+  .ds-list small{flex:none;font-size:11px;color:var(--sub);font-variant-numeric:tabular-nums}
+  .ds-list small.f{color:var(--amber);font-weight:650}
+  .ds-empty{margin:2px 0 12px;padding:12px 13px;border-radius:14px;background:var(--tile);font-size:12px;line-height:1.45;color:var(--sub)}
+  .ds-empty b{color:var(--text)}`;
+
+  const DS_HTML = `
+  <div class="panel ai ds" id="dsCard" data-theme="dark" hidden role="dialog" aria-label="EmoStudio — статистика">
+    <header id="dsHead">
+      <div class="brand"><span class="logo">${EYE_SVG}</span>
+        <span class="tt"><span class="title">Emo<i>Studio</i></span><span class="mode" id="dsSub" title="Что заходит у ваших работ — только читаю галерею">Статистика</span></span></div>
+      <span class="spacer"></span>
+      <button class="hbtn hmin" id="dsMin" aria-label="Свернуть" title="Свернуть в капсулу"><svg viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></button>
+      <button class="hbtn" id="dsClose" aria-label="Закрыть" title="Закрыть (Esc)"><svg viewBox="0 0 24 24"><path d="M7 7l10 10M17 7L7 17"/></svg></button>
+    </header>
+    <div class="ai-b">
+      <div class="ds-top"><div class="ds-h"><b id="dsTitle">Что заходит</b><small id="dsInfo"></small></div>
+        <button class="pbtn main" id="dsGo"><svg class="ti" viewBox="0 0 24 24"><path d="M20 11a8 8 0 10-2.3 5.7"/><path d="M20 4.5V11h-6.5"/></svg><span id="dsGoT">Собрать</span></button></div>
+      <div class="ai-chips" id="dsPer">
+        <button class="ch" data-v="all">Все</button><button class="ch" data-v="7">7 дней</button><button class="ch" data-v="30">30 дней</button><button class="ch" data-v="90">90 дней</button>
+      </div>
+      <div id="dsBody"></div>
+      <div class="status cst" id="dsStBox" data-k="idle" hidden><i class="dot" data-s="idle"></i><div class="st"><p id="dsSt"></p></div><i class="bar"></i></div>
+    </div>
+  </div>`;
+
+  let dsCard = null;
+  const dsQ = (s) => aiSh.querySelector(s);
+  function dsStatus(t, k) { cardStatus(dsQ('#dsStBox'), t, k); }
+  function dsProg(f) {
+    const b = dsQ('#dsStBox');
+    b.classList.toggle('prog', f != null);
+    b.style.setProperty('--prog', f == null ? 0 : Math.max(0, Math.min(1, f)));
+  }
+  // статистика того, кто сейчас вошёл в DA
+  const dsMine = () => dsLoad(aiMe());
+  function dsHoursHtml(hours, best) {
+    const avg = hours.map((x) => (x[1] ? x[0] / x[1] : 0)), max = Math.max(...avg) || 1;
+    const inBest = (h) => best && [...Array(best.width).keys()].some((k) => (best.from + k) % 24 === h);
+    const bars = hours.map((x, h) => '<i style="height:' + (x[1] ? Math.max(8, Math.round(avg[h] / max * 100)) : 6) + '%;animation-delay:' + (h * 18) + 'ms"'
+      + (inBest(h) ? ' data-on' : '') + (x[1] ? '' : ' data-z') + ' title="' + dsE(fmt12(h, 0) + ': ' + (x[1] ? x[1] + ' ' + dsPl(x[1], 'работа', 'работы', 'работ') + ', в среднем ' + dsN(avg[h]) + ' фав' : 'работ не выходило')) + '"></i>').join('');
+    return '<div class="ds-hours" role="img" aria-label="Средние фавы по часу выхода">' + bars + '</div>'
+      + '<div class="ds-ax"><span>12 AM</span><span>6 AM</span><span>12 PM</span><span>6 PM</span><span>11 PM</span></div>';
+  }
+  function dsPaint() {
+    if (!dsCard) return;
+    const d = dsMine(), me = aiMe();
+    dsQ('#dsTitle').textContent = 'Что заходит' + (d ? ' у ' + d.user : me ? ' у ' + me : '');
+    dsQ('#dsGoT').textContent = dsState.busy ? 'Стоп' : d ? 'Обновить' : 'Собрать';
+    dsQ('#dsGo').classList.toggle('busy', dsState.busy);
+    dsQ('#dsPer').hidden = !d;
+    dsQ('#dsPer').querySelectorAll('[data-v]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === dsPer)));
+    const body = dsQ('#dsBody');
+    dsState.best = null;
+    if (!d) {
+      dsQ('#dsInfo').textContent = 'Просмотры и фавы ваших работ — что нравится аудитории';
+      body.innerHTML = tH('<div class="ds-empty"><b>Соберу статистику ваших последних работ</b> (' + DS_MAX + ', а если выкладываете много — за два месяца) — какие темы '
+        + 'собирают больше фав, топ работ и в какие часы работы заходят лучше. Только читаю вашу галерею, ничего не меняю. Займёт до минуты.</div>');
+      return;
+    }
+    const per = dsPer === 'all' ? 'all' : +dsPer, s = dsSum(d, per);
+    // за сколько дней собраны работы: у кого их много, «90 дней» могут быть покрыты не целиком
+    const old = d.items.reduce((m, x) => (x.p && x.p < m ? x.p : m), d.at), span = Math.max(1, Math.round((d.at - old) / DS_DAY));
+    const cut = d.total > d.items.length;
+    dsQ('#dsInfo').textContent = (per === 'all'
+      ? s.count + ' ' + dsPl(s.count, 'последняя работа', 'последние работы', 'последних работ') + (cut ? ' из ' + d.total : '') + ' · за ' + span + ' ' + dsPl(span, 'день', 'дня', 'дней')
+      : s.count + ' ' + dsPl(s.count, 'работа', 'работы', 'работ') + ' за ' + per + ' дней' + (cut && span < per ? ' (собраны только последние ' + span + ' ' + dsPl(span, 'день', 'дня', 'дней') + ')' : ''))
+      + ' · обновлено ' + dsAgo(d.at);
+    let h = '';
+    if (!s.count) {
+      h += '<div class="ds-empty">За последние ' + per + ' дней работ не выходило (среди последних ' + d.items.length + ' в галерее)</div>';
+    } else {
+      h += '<div class="ministats">'
+        + '<div class="ms"><b class="num">' + s.count + '</b><span>' + dsPl(s.count, 'работа', 'работы', 'работ') + '</span></div>'
+        + '<div class="ms" title="Средние фавы на работу (без работ младше 3 дней)"><b class="num">' + dsN(s.avgF) + '</b><span>★ фав на работу</span></div>'
+        + '<div class="ms" title="Средние просмотры на работу (без работ младше 3 дней)"><b class="num">' + dsN(s.avgV) + '</b><span>👁 просмотров</span></div></div>';
+      if (s.fresh && s.fresh < s.count) h += '<p class="ds-note">' + s.fresh + ' ' + dsPl(s.fresh, 'свежая работа', 'свежие работы', 'свежих работ') + ' (младше 3 дней) ещё набирают фавы — в средних и темах не считаются</p>';
+      else if (s.fresh) h += '<p class="ds-note">Все работы младше 3 дней — они ещё набирают фавы, цифры вырастут</p>';
+    }
+    // ход аккаунта и лучшее время — по всем собранным работам: так данных больше и вывод надёжнее
+    const tr = per === 'all' ? dsTrend(d.items, d.at) : null;
+    if (tr && tr.ch) {
+      const pc = Math.round((tr.ch - 1) * 100), k = tr.ch >= 1.15 ? 'up' : tr.ch <= 0.7 ? 'down' : 'flat';
+      h += '<div class="ds-trend" data-k="' + k + '">' + (k === 'up' ? '📈 <b>Растёт</b>' : k === 'down' ? '📉 <b>Проседает</b>' : '➖ <b>Ровно</b>')
+        + ': работы последних двух недель — в среднем ' + dsN(tr.r) + ' фав, до этого ' + dsN(tr.b) + (Math.abs(pc) >= 3 ? ' (' + (pc > 0 ? '+' : '−') + Math.abs(pc) + '%)' : '')
+        + (k === 'down' ? '. Попробуйте темы, которые заходят лучше, и время ниже' : '') + '</div>';
+    }
+    const hours = dsHours(d.items, d.at), best = dsBest(hours), hasH = hours.some((x) => x[1]);
+    if (hasH) {
+      dsState.best = best;
+      h += '<div class="ds-best"><div class="ds-bt">' + (best
+        ? '<div>⭐ Лучше заходят <b>' + fmt12(best.from, 0) + '–' + fmt12(best.to, 0) + '</b>' + (best.lift > 1.05 ? ' (+' + Math.round((best.lift - 1) * 100) + '% фавов)' : '')
+          + '<small>по ' + best.total + ' ' + dsPl(best.total, 'работе', 'работам', 'работам') + ' старше 3 дней, по часам компьютера: в эти часы в среднем ' + dsN(best.avg) + ' фав</small></div>'
+          + '<button class="pbtn" id="dsUse" title="Поставить эти часы в планировщик Студии">В планировщик</button>'
+        : '<div><b>Лучшее время выхода</b><small>Пока мало работ старше 3 дней, чтобы сравнить часы — нужно хотя бы 6 в одном окне из 3 часов</small></div>')
+        + '</div>' + dsHoursHtml(hours, best) + '</div>';
+    }
+    if (s.count) {
+      h += '<div class="ai-l"><span>Темы, которые собирают больше фав</span></div>';
+      h += s.themes.length
+        ? '<div class="ds-chips hot">' + s.themes.map((t, i) => '<span style="animation-delay:' + (i * 25) + 'ms" title="' + t.n + ' ' + dsPl(t.n, 'работа', 'работы', 'работ') + ' со словом «' + dsE(t.w) + '» · в среднем ' + dsN(t.f) + ' фав">'
+          + dsE(t.w) + '<b>★ ' + dsN(t.f) + '</b></span>').join('') + '</div>'
+        : '<div class="ds-chips"><small>Мало повторяющихся слов в названиях, чтобы сравнить темы</small></div>';
+      if (s.weak.length) {
+        h += '<div class="ai-l"><span>Заходят слабее</span></div><div class="ds-chips weak">' + s.weak.map((t) => '<span title="' + t.n + ' ' + dsPl(t.n, 'работа', 'работы', 'работ') + ' · в среднем ' + dsN(t.f) + ' фав">'
+          + dsE(t.w) + '<b>★ ' + dsN(t.f) + '</b></span>').join('') + '</div>';
+      }
+      h += '<div class="ai-l"><span>Топ работ</span></div><div class="ds-list">' + s.top.map((x, i) => '<a ' + (x.u ? 'href="' + dsE(x.u) + '" target="_blank" rel="noopener"' : '')
+        + ' style="animation-delay:' + (i * 30) + 'ms" title="' + dsE(x.t) + (x.p ? ' · ' + dsE(new Date(x.p).toLocaleDateString('ru-RU')) : '') + ' · 💬 ' + x.c + '"><i>' + (i + 1) + '</i>'
+        + (x.th ? '<img src="' + dsE(x.th) + '" alt="" loading="lazy">' : '<b class="ph"></b>')
+        + '<span>' + dsE(x.t || 'Без названия') + '</span><small class="f">★ ' + dsN(x.f) + '</small><small>👁 ' + dsN(x.v) + '</small></a>').join('') + '</div>';
+    }
+    body.innerHTML = tH(h);
+    // картинка не загрузилась (ссылка устарела) — серый квадрат вместо битой иконки
+    body.querySelectorAll('.ds-list img').forEach((im) => { im.onerror = () => { const b = document.createElement('b'); b.className = 'ph'; im.replaceWith(b); }; });
+  }
+  function dsSlim(d) {
+    const keep = new Set();
+    DS_PERS.forEach((p) => dsSum(d, p === 'all' ? 'all' : +p).top.forEach((x) => keep.add(x.id)));
+    d.items.forEach((x) => { if (!keep.has(x.id)) { delete x.th; delete x.u; } });
+    return d;
+  }
+  async function dsRun() {
+    if (dsState.busy) { dsState.stop = true; dsStatus('Останавливаю…'); return; }
+    const me = aiMe();
+    if (!me) { dsStatus('Не вижу, кто вошёл в DeviantArt — войдите и обновите страницу', 'err'); return; }
+    dsState.busy = true; dsState.stop = false; dsPaint();
+    dsStatus('Собираю статистику — только читаю галерею…', 'run'); dsProg(0);
+    const items = [];
+    let d = null, err = null;
+    try {
+      d = await dsFetch(me, items, (n, t) => { dsStatus('Собираю статистику · ' + n + (t ? ' из ' + t : '') + ' — только читаю', 'run'); dsProg(t ? n / t : null); });
+    } catch (e) { err = e; }
+    const stopped = dsState.stop;
+    dsState.busy = false; dsState.stop = false; dsProg(null);
+    // ошибка на середине — то, что успели собрать, тоже годится (это последние работы)
+    if (!d && items.length >= 24) d = { user: me, at: Date.now(), total: items.length, items: items.slice(0, DS_CAP) };
+    if (d && d.items.length) {
+      dsCache[dsKey(me)] = dsSlim(d);
+      try { GM_setValue('daStats_' + dsKey(me), JSON.stringify(d)); } catch (e) { /* не сохранилось — покажем и так */ }
+    }
+    dsPaint();
+    if (err && !(d && d.items.length)) {
+      dsStatus(err.status === 429 ? 'DeviantArt просит подождать — попробуйте через минуту' : 'Не получилось собрать: ' + (err.message || err), 'err');
+    } else if (!d || !d.items.length) {
+      dsStatus(stopped ? 'Остановлено' : 'В галерее нет опубликованных работ — считать пока нечего', stopped ? '' : 'err');
+    } else {
+      const s = dsSum(d, 'all'), n = d.items.length, v = Math.round(s.avgV);
+      dsStatus((err || stopped ? (err ? 'DA ответил ошибкой на середине' : 'Остановлено') + ' — посчитал по ' + n + ' ' + dsPl(n, 'работе', 'работам', 'работам')
+        : 'Готово: собрал ' + n + ' ' + dsPl(n, 'работу', 'работы', 'работ')) + ' · в среднем ' + dsN(s.avgF) + ' фав и ' + dsN(s.avgV) + ' ' + dsPl(v, 'просмотр', 'просмотра', 'просмотров'), err ? 'err' : 'ok');
+    }
+  }
+  // «В планировщик»: лучшие часы — в «Время с … до …» (режим «С интервалом») или списком (режим «По времени»)
+  function dsUseBest() {
+    const b = dsState.best;
+    if (!b) return;
+    if (schRunning) { dsStatus('Сначала остановите планировщик', 'err'); return; }
+    const hrs = [...Array(b.width).keys()].map((k) => (b.from + k) % 24), last = hrs[hrs.length - 1];
+    let msg;
+    if (sch.mode === 'slots') {
+      sch.times = hrs.map((x) => pad2(x) + ':00');
+      msg = 'В планировщике теперь времена ' + hrs.map((x) => fmt12(x, 0)).join(', ');
+    } else {
+      sch.win = true; sch.winFrom = pad2(b.from) + ':00'; sch.winTo = pad2(last) + ':' + (sch.unit === 'min' ? '59' : '00');
+      msg = 'В планировщике теперь часы с ' + fmt12(b.from, 0) + ' до ' + fmt12(last, sch.unit === 'min' ? 59 : 0)
+        + (sch.mode === 'rino' ? ' — они работают в режиме «С интервалом»' : '');
+    }
+    schSave();
+    try { if (schState.sync) schState.sync(); else if (schState.render) schState.render(); } catch (e) { /* панель ещё не построена — настройки уже сохранены */ }
+    dsStatus(msg, 'ok');
+  }
+  function dsOpen() {
+    aiTheme();
+    dsCard.classList.remove('cmin');
+    cardShow(dsCard);
+    dsPaint();
+    requestAnimationFrame(() => { cardAvoid(dsCard); cardClampSoon(dsCard); });
+    if (dsState.busy) return;
+    const d = dsMine();
+    if (!d) dsStatus('');
+    else dsStatus(Date.now() - d.at > 12 * 3600000 ? 'Статистика собрана ' + dsAgo(d.at) + ' — нажмите «Обновить», чтобы освежить цифры' : '');
+  }
+  function dsClose() { if (!dsCard) return; cardHide(dsCard); cardRestorePanel(dsCard); }
+  function dsInit() {
+    if (dsCard || !aiSh) return;
+    addCss(aiSh, scaleRadii(DS_CSS));
+    const tpl = document.createElement('template'); // у теневого корня нет insertAdjacentHTML
+    tpl.innerHTML = tH(DS_HTML);
+    aiSh.appendChild(tpl.content);
+    dsCard = dsQ('#dsCard');
+    dsQ('#dsGo').onclick = dsRun;
+    dsQ('#dsPer').onclick = (e) => {
+      const b = e.target.closest('[data-v]'); if (!b) return;
+      dsPer = b.dataset.v; GM_setValue('daStatsPer', dsPer); dsPaint();
+    };
+    dsQ('#dsBody').onclick = (e) => { if (e.target.closest('#dsUse')) dsUseBest(); };
+    dsQ('#dsClose').onclick = dsClose;
+    dsCard.addEventListener('keydown', (e) => { if (e.key === 'Escape') { dsClose(); e.stopPropagation(); } });
+    cardChrome(dsCard, dsQ('#dsHead'), dsQ('#dsMin'));
   }
 
   // ======================================================================
