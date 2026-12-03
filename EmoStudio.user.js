@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.14
+// @version      1.15.15
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -6219,6 +6219,7 @@
     { id: 'watch', n: '👁 Вотч', en: 'watching me (following my gallery)', mine: 'watching them' },
     { id: 'comment', n: '💬 Коммент', en: 'their kind comment', mine: 'my comment' },
     { id: 'gift', n: '🎁 Подарок', en: 'the gift (points, Core membership or a badge)', mine: 'my gift' },
+    { id: 'buy', n: '🛒 Покупку', en: 'buying my artwork (they purchased one of my works on DeviantArt)', mine: 'buying their artwork' },
     { id: 'feature', n: '📌 Фича', en: 'featuring my work in a group or journal', mine: 'featuring their work' },
     { id: 'support', n: '🤝 Поддержку', en: 'their support in general', mine: 'my support' },
   ];
@@ -6567,9 +6568,11 @@
         watch: ['for the watch', 'for watching me', 'for following my gallery', 'for the +watch'],
         comment: ['for the lovely comment', 'for your kind words', 'for such a sweet comment', 'for taking the time to comment'],
         gift: ['for the gift', 'for the generous gift', 'for the points'],
+        buy: ['for buying my work', 'for purchasing my art', 'for picking up this piece', 'for buying this one', 'for giving my art a new home'],
         feature: ['for the feature', 'for featuring my work', 'for sharing my art'],
         support: ['for the support', 'for all your support', 'for always supporting me'],
       },
+      thTail: { buy: ['Hope you enjoy it', 'Hope it makes you smile every time you look at it', 'It means the world that you chose it', 'Support like this keeps me drawing', 'Enjoy it'] },
       thClose: ['It really means a lot', 'I really appreciate it', 'You made my day', 'So glad you liked it', 'Hope you have a lovely day', "You're awesome", "That's so kind of you", 'It honestly makes me want to draw more', "Hope you'll enjoy what comes next", 'Means more than you know'],
       reOpen: ["You're welcome", 'My pleasure', 'No problem at all', 'Anytime', 'Of course', "Aww, you're welcome", 'It was my pleasure', 'No need to thank me'],
       reBody: {
@@ -6577,6 +6580,7 @@
         watch: ['your gallery is too good not to follow', "can't wait to see what you post next", 'I love your style'],
         comment: ['I meant every word', 'your art deserves all the praise', 'it was a joy to look at'],
         gift: ['you deserve it', 'glad I could brighten your day', 'keep creating'],
+        buy: ['your work was worth every point', "I just couldn't resist it", "it's one of my favourite pieces now", 'it was love at first sight', 'happy to have it in my collection'],
         feature: ['your work deserved to be seen', 'happy to share it', 'more people should see it'],
         support: ['always happy to support you', 'you deserve all of it', 'keep doing what you do'],
       },
@@ -6604,9 +6608,11 @@
         watch: ['за вотч', 'за подписку', 'что следишь за галереей'],
         comment: ['за тёплый комментарий', 'за добрые слова', 'за такой милый комментарий'],
         gift: ['за подарок', 'за щедрый подарок', 'за поинты'],
+        buy: ['за покупку работы', 'за покупку картинки', 'что выбрали мою работу', 'что забрали эту работу к себе'],
         feature: ['за фичу', 'что поделились работой', 'что добавили работу в подборку'],
         support: ['за поддержку', 'что поддерживаешь', 'за всю поддержку'],
       },
+      thTail: { buy: ['Надеюсь, она будет радовать', 'Пусть радует каждый день', 'Очень приятно, что выбрали именно её', 'Это очень мотивирует рисовать дальше'] },
       thClose: ['Мне очень приятно', 'Это правда очень ценно', 'Это сделало мой день', 'Очень приятно, что понравилось', 'Хорошего дня', 'Это мотивирует рисовать дальше', 'Надеюсь, следующие работы тоже понравятся', 'Ты просто солнышко'],
       reOpen: ['Пожалуйста', 'Не за что', 'Всегда пожалуйста', 'Да не за что', 'Обращайся', 'С удовольствием'],
       reBody: {
@@ -6614,6 +6620,7 @@
         watch: ['за такой галереей невозможно не следить', 'жду новых работ', 'очень нравится твой стиль'],
         comment: ['каждое слово от души', 'твои работы заслуживают похвалы', 'смотреть было одно удовольствие'],
         gift: ['ты этого заслуживаешь', 'хотелось порадовать', 'твори дальше'],
+        buy: ['работа того стоила', 'мимо такой работы невозможно было пройти', 'теперь она одна из любимых в коллекции', 'это была любовь с первого взгляда'],
         feature: ['такую работу должны увидеть все', 'было приятно поделиться', 'её должно увидеть больше людей'],
         support: ['поддерживать тебя — одно удовольствие', 'ты этого заслуживаешь', 'продолжай в том же духе'],
       },
@@ -6646,7 +6653,8 @@
     let parts = [];
     if (aiNow.mode === 'thanks') {
       parts.push(pickOne(P.thOpen) + nm + ' ' + pickOne(P.thWhy[why] || P.thWhy.support) + end());
-      add(parts, pickOne(P.thClose) + end());
+      const tail = P.thTail && P.thTail[why];
+      add(parts, pickOne(tail && Math.random() < 0.65 ? tail : P.thClose) + end());
     } else if (aiNow.mode === 'rethanks') {
       parts.push(pickOne(P.reOpen) + nm + end());
       parts.push(capFirst(pickOne(P.reBody[why] || P.reBody.support)) + end());
@@ -6764,6 +6772,7 @@
   const artTitle = () => { const h = /\/art\//.test(location.pathname) && document.querySelector('h1'); return h ? h.textContent.trim().slice(0, 120) : ''; };
   const THANKS_RE = /\b(thank|thanks|thx|tysm|ty)\b|спасиб|благодар/i;
   function whyFromText(t) {
+    if (/\b(bought|buy|buying|purchas\w*)\b|покуп|купил|купи[тв]/i.test(t)) return 'buy';
     if (/fav|favou?rite|избран|фав/i.test(t)) return 'fav';
     if (/watch|follow|вотч|подпис/i.test(t)) return 'watch';
     if (/point|gift|core|llama|badge|подар|поинт/i.test(t)) return 'gift';
