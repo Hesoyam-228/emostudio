@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.17
+// @version      1.15.18
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -1571,6 +1571,8 @@
   }
   // ---- снять выделение: все способы по очереди, после каждого — проверка по надписи «N Selected» ----
   let schLastKey = ''; // последняя поставленная картинка — её выделение снимаем в первую очередь
+  let schBase = ''; // строка статуса текущей картинки — к ней дописываем шаг
+  const schStep = (t) => { if (schRunning && schBase) status(schBase + ' · ' + t, 'run'); };
   let schSelStuck = false; // после Save не снялось ничем — следующей картинке сразу обновляем страницу
   const SEL_CB = 'input[type="checkbox"],[role="checkbox"],[aria-checked],[class*="heckbox" i]';
   const isChk = (el) => !!el && (el.checked === true || el.indeterminate === true || /^(true|mixed)$/.test(el.getAttribute('aria-checked') || '')
@@ -2166,12 +2168,9 @@
       if (t) schPress(t);
       await schWait(() => !timeOpts(tEl), 1200);
     };
-    // 1) точный пункт списка (минуты кратны 15)
-    if (want % 15 === 0 && !alt) {
-      const r = await schPickTime(tEl, p, today, true);
-      if (r.ok) { await sleep(400); if (readT() === want) return { ok: true, min: want }; }
-    }
-    // 2) вписать время (сначала без Enter — Enter может отправить окно целиком)
+    // 1) вписать время — новое окно DA принимает любые минуты, а списка у поля может и не быть
+    //    (раньше скрипт сначала ~6 с ждал список, и всё это время в поле висело 12:00 PM).
+    //    Сначала без Enter — Enter может отправить окно целиком
     const i = inp();
     if (i && !i.readOnly && !i.disabled) {
       for (let a = 0; a < 2; a++) {
@@ -2188,6 +2187,11 @@
         await sleep(400);
         if (readT() === want) return { ok: true, min: want };
       }
+    }
+    // 2) поле не вписывается — точный пункт списка (минуты кратны 15)
+    if (want % 15 === 0 && !alt) {
+      const r = await schPickTime(tEl, p, today, true);
+      if (r.ok) { await sleep(400); if (readT() === want) return { ok: true, min: want }; }
     }
     // 3) ближайшее из списка
     const r = await schPickTime(tEl, p, today, false);
@@ -2290,6 +2294,7 @@
     }
     const sBtn = () => { const s = resolveT('schedule'); return s && !isOff(s) ? s : null; };
     // выделяем: наводим курсор на картинку и жмём квадратик слева сверху (по самой картинке не кликаем)
+    schStep('выделяю');
     let picked = null, noBox = false;
     for (let a = 0; a < 3 && !picked && schRunning; a++) {
       hoverCard(card);
@@ -2319,6 +2324,7 @@
     const p = partsIn(ms, schZone);
     const isToday = todayIn(schZone) === p.y + '-' + pad2(p.mo) + '-' + pad2(p.d);
     let rounded = false, gotMin = p.h * 60 + p.mi, tElRef = null;
+    schStep('дата ' + pad2(p.d) + '.' + pad2(p.mo));
     if ((dEl.getAttribute('type') || '').toLowerCase() === 'datetime-local') {
       if (!(await fillField(dEl, p.y + '-' + pad2(p.mo) + '-' + pad2(p.d) + 'T' + pad2(p.h) + ':' + pad2(p.mi)))) return { ok: false, reason: 'Не удалось ввести дату и время' };
     } else {
@@ -2332,6 +2338,7 @@
       const tEl = await schWait(() => resolveT('time', dEl), 3500);
       if (!tEl) return { ok: false, reason: 'Не нашёл поле времени' };
       tElRef = tEl;
+      schStep('время ' + fmt12(p.h, p.mi));
       if (isTextInput(tEl) && (tEl.getAttribute('type') || '').toLowerCase() === 'time') {
         if (!(await fillField(tEl, fmtTimeFor(tEl, p)))) return { ok: false, reason: 'Не удалось ввести время' };
       } else if (tEl.tagName === 'SELECT') {
@@ -2377,6 +2384,7 @@
         : 'Кнопка Save недоступна — время ' + fmt12(p.h, p.mi) + zl + ' не встало (поле красное)' };
     }
     // ---- ПАТЧ, БЛОК 4: ждём реального закрытия окна, а не любого успешного POST ----
+    schStep('Save');
     const hadModal = !!findModal();
     schPress(cf);
     const closed = () => (hadModal ? !findModal() : (!dEl.isConnected || !schVisible(dEl)));
@@ -2394,6 +2402,7 @@
     const bad = badMut(mark);
     if (bad) return { ok: false, http: bad.status, reason: 'Сервер ответил ' + bad.status + (bad.resp ? ' («' + bad.resp.slice(0, 70) + '»)' : '') };
     if (!closed() && !okMut(mark)) return { ok: false, reason: 'Окно не закрылось — проверьте поля' };
+    schStep('снимаю выделение');
     await schDeselect(card, key, tracked);
     return { ok: true, rounded, at: toUtc(p.y, p.mo, p.d, Math.floor(gotMin / 60), gotMin % 60, schZone) };
   }
@@ -2557,7 +2566,7 @@
           const at = rino ? rp.plan[0] : plan[i];
           for (let a = 0; el && a < 3 && schRunning; a++) {
             schState.prog = (tried + 1) + (left !== Infinity ? '/' + (tried + left) : ''); paintTitle();
-            status((page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (off + i + 1) + ' из ' + (off + n) + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + (res && res.reason ? ' — было: ' + res.reason.slice(0, 90) : '') + ')' : ''), 'run');
+            status(schBase = (page > 1 ? 'Стр. ' + page + ' · к' : 'К') + 'артинка ' + (off + i + 1) + ' из ' + (off + n) + ' → ' + fmtAt(at, 'local') + daNote(at) + (rino ? ' (время №' + (ri + 1) + ')' : '') + (a ? ' (повтор ' + a + (res && res.reason ? ' — было: ' + res.reason.slice(0, 90) : '') + ')' : ''), 'run');
             setProgress(i / n);
             if (rino && schState.rinoMark) schState.rinoMark(ri, 'now');
             res = await schOne(el, at);
