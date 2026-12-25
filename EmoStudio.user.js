@@ -2,7 +2,7 @@
 // @name         EmoStudio
 // @namespace    local.emostudio
 // @author       emokids
-// @version      1.15.20
+// @version      1.15.21
 // @homepageURL  https://github.com/Hesoyam-228/emostudio
 // @updateURL    https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
 // @downloadURL  https://raw.githubusercontent.com/Hesoyam-228/emostudio/main/EmoStudio.user.js
@@ -790,6 +790,7 @@
   //  ОСНОВНОЙ ЦИКЛ
   // ======================================================================
   let running = false;
+  let pend = false; // страница обновилась посреди работы: через 3,5 с продолжим, на панели это уже «Стоп»
   const stats = { liked: 0, skipped: 0, unsure: 0, failed: 0 };
   // вкладку свернули или переключились — лайкер узнаёт об этом сразу: в фоне лента не грузится,
   // поэтому, когда работы на странице кончатся, он быстро обновит её
@@ -900,8 +901,9 @@
   const SESSION_RE = /csrf|token|expired|session|login|sign.?in/i; // DA просит заново войти/обновить страницу
   // Ждёт, обновляет страницу и после загрузки продолжает с того же места (счётчики сохраняются)
   async function reloadAndResume(why, minutes, keepDry) {
+    const my = runNo;
     if (minutes > 0) await cooldown(minutes, why);
-    if (!running) return;
+    if (!running || my !== runNo) return;
     saveResume(keepDry);
     status(why + '. Обновляю страницу и продолжаю…', 'run');
     await sleep(300 + Math.random() * 700);
@@ -909,12 +911,14 @@
     await new Promise(() => {}); // дальше страница перезагрузится
   }
 
+  // «Стоп» и сразу «Старт»: прошлый цикл ещё ждёт свою паузу — у каждого свой номер, старый выходит, а не лайкает вторым
+  let runNo = 0;
+  const restore = (rs) => { Object.assign(stats, rs.stats || {}); startedAt = rs.startedAt || Date.now(); dry = rs.dry || 0; };
   async function run(rs) {
+    const my = ++runNo, live = () => running && my === runNo;
     running = true; keepAwake(true);
-    if (rs) {
-      Object.assign(stats, rs.stats || {});
-      startedAt = rs.startedAt || Date.now(); dry = rs.dry || 0;
-    } else {
+    if (rs) restore(rs);
+    else {
       stats.liked = stats.skipped = stats.unsure = stats.failed = 0;
       startedAt = Date.now(); dry = 0;
     }
@@ -924,7 +928,7 @@
     let errStreak = 0, errBtns = [], rests = 0;
     setBtn(); updateStats(); status(rs ? 'Продолжаю после обновления страницы…' : 'Работаю…', 'run');
 
-    while (running) {
+    while (live()) {
       if (cfg.limit > 0 && stats.liked >= cfg.limit) { stop('Достигнут лимит', 'ok'); break; }
       const btn = nextButton();
 
@@ -960,7 +964,7 @@
 
       btn.scrollIntoView({ block: 'center', behavior: scrollBeh() });
       await sleep(500);
-      if (!running) break;
+      if (!live()) break;
       if (!isUsable(btn)) continue;
       if (blockedByModal(btn)) {
         document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
@@ -975,9 +979,13 @@
       const sure = await stableState(btn);
       if (sure.state === 'liked') { stats.skipped++; updateStats(); continue; }
       if (sure.state !== 'unliked' || sure.conf < CLICK_MIN_CONF) { stats.unsure++; updateStats(); continue; }
-      if (!running) break;
+      if (!live()) break;
 
       const res = await doLike(btn);
+      if (!live()) { // остановили, пока сайт подтверждал лайк: досчитать его, а строку «Остановлено» не менять
+        if (res.revert) { if (btn.isConnected) btn.click(); } else if (res.ok && my === runNo) { stats.liked++; updateStats(); sayEnd(); }
+        break;
+      }
       if (res.ok) {
         stats.liked++; errStreak = 0; errBtns = []; rests = 0; dry = 0;
         status(res.learned ? 'Модель дообучена: сервер подтвердил лайк' : 'Работаю…', 'run');
@@ -1014,7 +1022,7 @@
         if (rests && SESSION_RE.test(body)) { rests = 0; await reloadAndResume('DA просит обновить сессию', 0, true); break; }
         rests++;
         await cooldown(limitMinutes(), ERR_LIMIT + ' ошибок подряд — это лимит лайков DA, отдыхаю');
-        if (!running) break;
+        if (!live()) break;
         status('Отдохнул — продолжаю на этой же странице…', 'run');
         continue;
       }
@@ -1030,17 +1038,21 @@
     const schEnd = +GM_getValue('lkSchRun', 0);
     if (schEnd) { if (Date.now() < schEnd) GM_setValue('lkSchSkip', schEnd); GM_setValue('lkSchRun', 0); }
     setProgress(null); setBtn();
-    const sum = stats.liked + stats.skipped + stats.unsure + stats.failed
-      ? ` Лайков ${stats.liked}, пропущено ${stats.skipped}, неясно ${stats.unsure}.` : '';
-    status((msg || 'Остановлено') + (kind === 'err' ? '' : sum), kind);
+    ended = [msg || 'Остановлено', kind]; sayEnd();
     updateStats();
+  }
+  let ended = ['Остановлено']; // чем кончился последний запуск
+  function sayEnd() {
+    const [msg, kind] = ended, sum = stats.liked + stats.skipped + stats.unsure + stats.failed
+      ? `. Лайков ${stats.liked}, пропущено ${stats.skipped}, неясно ${stats.unsure}.` : '';
+    status(msg + (kind === 'err' ? '' : sum), kind);
   }
 
   // Длинная пауза (перед обновлением страницы): ждём и продолжаем, а не останавливаемся
   async function cooldown(minutes, why) {
-    const total = minutes * 60000, end = Date.now() + total;
+    const total = minutes * 60000, end = Date.now() + total, my = runNo;
     let shown = '';
-    while (running && Date.now() < end) {
+    while (running && my === runNo && Date.now() < end) {
       const rest = end - Date.now(), m = Math.floor(rest / 60000), s = Math.ceil((rest % 60000) / 1000);
       const left = m ? m + ' мин ' + pad2(s % 60) + ' с' : s + ' с';
       if (left !== shown) { shown = left; status(why + '. Продолжу через ' + left, 'cal'); }
@@ -2525,6 +2537,16 @@
     if (schRunning) schStop('Остановлено');
     await schTidy();
   }
+  // «Стоп» и сразу «Запланировать»: прошлый запуск ещё закрывает окно DA — новый ждёт его конца, а не ставит время вторым
+  let schTail = null, schQueued = false;
+  function schStart(limit, rs) {
+    if (schTail && !schRunning) {
+      if (!schQueued) { schQueued = true; schTail.then(() => { schQueued = false; schStart(limit, rs); }); }
+      return status('Заканчиваю прошлый запуск и начинаю новый…', 'run');
+    }
+    const p = schRun(limit, rs);
+    if (!schTail) schTail = p.finally(() => { schTail = null; });
+  }
   // остановили посреди картинки — закрываем окно DA и снимаем выделение, чтобы ничего не висело
   async function schCloseModal() {
     for (let k = 0; k < 3 && findModal(); k++) {
@@ -3330,14 +3352,15 @@
     // ---- запуск ----
     const goBtn = $('#sGo'), testBtn = $('#sTest');
     const paintGo = () => {
-      goBtn.classList.toggle('stop', schRunning);
-      $('#sGoLabel').textContent = schRunning ? 'Остановить' : 'Запланировать';
-      testBtn.disabled = schRunning;
-      panel.classList.toggle('busy', schRunning);
+      const on = schRunning || (pend && onStudio());
+      goBtn.classList.toggle('stop', on);
+      $('#sGoLabel').textContent = on ? 'Остановить' : 'Запланировать';
+      testBtn.disabled = on;
+      panel.classList.toggle('busy', on);
     };
     schBtnHooks.push(paintGo);
-    goBtn.onclick = () => schRun(0);
-    testBtn.onclick = () => schRun(1);
+    goBtn.onclick = () => { if (pend) { pend = false; return schStop('Остановлено'); } schStart(0); };
+    testBtn.onclick = () => schStart(1);
 
     // ---- сводка ----
     let lastSlots = '';
@@ -5632,13 +5655,13 @@
 
     // ---- запуск / остановка ----
     const toggleRun = () => {
-      if (running) return stop('Остановлено');
+      if (running || pend) { pend = false; return stop('Остановлено'); }
       if (schRunning) return status('Сначала остановите планировщик Студии', 'err');
       if (stage === 'like' || stage === 'verify') return status('Сначала закончите калибровку или нажмите «Отмена»', 'err');
       run();
     };
     elGo.onclick = toggleRun;
-    miniGo.onclick = () => (curMode === 'studio' ? schRun(0) : toggleRun());
+    miniGo.onclick = () => (curMode === 'studio' ? $('#sGo').click() : toggleRun());
 
     // ---- перенос настроек файлом ----
     shadow.querySelectorAll('.es-exp').forEach((b) => {
@@ -6151,7 +6174,7 @@
     applyMode();
     setInterval(applyMode, 400);
     setInterval(() => {
-      const hide = /^\/notifications/.test(location.pathname) && !running && !schRunning;
+      const hide = /^\/notifications/.test(location.pathname) && !running && !schRunning && !pend;
       const want = hide ? 'none' : '';
       if (host.style.display !== want) host.style.display = want;
     }, 500);
@@ -6168,18 +6191,24 @@
     try { saleInit(); } catch (e) { console.error('[EmoStudio] продажи', e); }
 
     // ---- работа шла до обновления страницы — продолжаем сами ----
+    // всё это время на панели «Стоп»: нажали — не продолжаем
+    const later = (ok, go) => {
+      pend = true; schBtnHooks.forEach((f) => f());
+      sleep(3500).then(() => { const yes = pend; pend = false; if (yes && !running && !schRunning && ok()) go(); schBtnHooks.forEach((f) => f()); });
+    };
     const srs = takeSchResume();
     // запуск оборвался не через «Стоп» (вкладку закрыли, Edge её усыпил) — забываем занятые им часы,
     // иначе следующий запуск продолжит «с последнего» и сдвинет всё расписание
     if (!srs && sch.booked.length) { sch.booked = []; schSave(); if (schState.render) schState.render(); }
     if (srs && onStudio()) {
       status('Продолжаю планирование: страница ' + srs.page + '…', 'run');
-      sleep(3500).then(() => { if (!running && !schRunning && onStudio()) schRun(0, srs); });
+      later(onStudio, () => schStart(0, srs));
     }
     const rs = takeResume();
     if (rs && !onStudio()) {
+      restore(rs); updateStats();
       status('Продолжу работу после обновления страницы…', 'run');
-      sleep(3500).then(() => { if (!running && !schRunning && !onStudio() && stage === 'off') run(rs); });
+      later(() => !onStudio() && stage === 'off', () => run(rs));
     }
   }
 
@@ -6350,9 +6379,9 @@
   function updateMeta() {
     if (!metaEl) return;
     if (!startedAt) { metaEl.textContent = 'Готов к запуску'; return; }
-    const el = (running ? Date.now() : endedAt) - startedAt;
+    const el = Math.max(0, (running || pend ? Date.now() : endedAt) - startedAt);
     const rate = el > 20000 ? Math.round(stats.liked / (el / 60000) * 10) / 10 : null;
-    metaEl.textContent = fmtTime(el) + (rate !== null ? ' · ' + rate + ' в мин' : '') + (running ? '' : ' · остановлено');
+    metaEl.textContent = fmtTime(el) + (rate !== null ? ' · ' + rate + ' в мин' : '') + (running || pend ? '' : ' · остановлено');
   }
 
   function setLevel() {
@@ -6379,15 +6408,16 @@
   function setBtn() {
     if (!panel) return;
     if (lkSchPaint) lkSchPaint();
-    panel.classList.toggle('running', running);
-    elGo.classList.toggle('stop', running);
+    const st = panel.dataset.mode === 'studio', on = running || (pend && !st);
+    panel.classList.toggle('running', on);
+    elGo.classList.toggle('stop', on);
     if (wasRunning && !running) titleDone = document.hidden && stats.liked ? stats.liked : 0;
     wasRunning = running;
     paintTitle();
-    const mOn = panel.dataset.mode === 'studio' ? schRunning : running;
+    const mOn = st ? schRunning || pend : on;
     miniGo.classList.toggle('on', mOn);
     miniGo.setAttribute('aria-label', mOn ? 'Стоп' : 'Старт');
-    shadow.querySelector('#goLabel').textContent = running ? 'Стоп' : 'Старт';
+    shadow.querySelector('#goLabel').textContent = on ? 'Стоп' : 'Старт';
   }
   function setCalibBtn() {
     if (!panel) return;
@@ -8519,7 +8549,7 @@
   let bdSel = {};
   try { bdSel = JSON.parse(GM_getValue('bdSel', '{}')) || {}; } catch (e) { bdSel = {}; }
   // users — ники; watch: ник → 'yes' (уже подписан) | 'no' (кнопка «+ Watch») ; wbtn: ник → та кнопка в уведомлениях
-  const bdState = { users: [], off: new Set(), st: {}, why: {}, watch: {}, wbtn: {}, running: false, scanning: false, teach: null, arm: 0 };
+  const bdState = { users: [], off: new Set(), st: {}, why: {}, watch: {}, wbtn: {}, running: false, scanning: false, ending: false, teach: null, arm: 0 };
 
   const bdBadges = () => BD_BADGES.filter((b) => bd.badges.includes(b.id));
   const bdKey = (u) => u.toLowerCase();
@@ -8590,14 +8620,16 @@
     }
     return out;
   }
-  async function bdScrollDown() {
+  async function bdScrollDown(here) {
     const more = [...document.querySelectorAll('button,a,[role="button"]')].find((b) => BD_MORE_TXT.test(bdTxt(b)) && schVisible(b) && !b.closest('header,nav'));
     if (more) { more.scrollIntoView({ block: 'center' }); bdClick(more); await sleep(1200); }
+    if (!here()) return false; // ушли на другую страницу — её не крутим
     const boxes = bdScrollers();
     // чуть вверх и снова до конца: лента подгружает новое только на «настоящую» прокрутку к низу
     window.scrollBy(0, -400);
     boxes.forEach((e) => { e.scrollTop -= 400; });
     await sleep(200);
+    if (!here()) return false;
     const links = [...document.querySelectorAll('a[href]')].filter((a) => bdLinkUser(a));
     if (links.length) links[links.length - 1].scrollIntoView({ block: 'end' }); // ленты, что подгружают по появлению последней строки
     window.scrollTo(0, document.documentElement.scrollHeight);
@@ -8607,24 +8639,28 @@
     boxes.forEach((e) => e.dispatchEvent(new Event('scroll')));
     return !!more;
   }
+  // сканируем ту страницу, где нажали (у уведомлений — любую их вкладку); ушли с неё — конец
+  const bdHere = () => { const p = location.pathname, n = /^\/notifications/; return () => (n.test(p) ? n.test(location.pathname) : location.pathname === p); };
   async function bdScanAll() {
-    if (bdState.scanning) { bdState.scanning = false; return; }
+    if (bdState.scanning) { bdState.ending = true; return bdPaint(); }
+    const here = bdHere();
     bdState.scanning = true; bdPaint();
     const y0 = window.scrollY;
     let idle = 0, rounds = 0;
     bdCollect();
-    while (bdState.scanning && idle < 4 && rounds < 80) {
+    while (!bdState.ending && here() && idle < 4 && rounds < 80) {
       const before = bdState.users.length, h = document.documentElement.scrollHeight;
-      const clicked = await bdScrollDown();
+      const clicked = await bdScrollDown(here);
       await sleep(1300);
+      if (!here()) break;
       bdCollect(); rounds++;
       idle = !clicked && bdState.users.length === before && document.documentElement.scrollHeight === h ? idle + 1 : 0;
       bdStatus('Листаю уведомления вниз… нашёл ' + bdState.users.length, 'run');
       bdPaintUsers();
     }
-    const stopped = !bdState.scanning;
-    bdState.scanning = false;
-    window.scrollTo(0, y0);
+    const stopped = bdState.ending || !here();
+    bdState.scanning = bdState.ending = false;
+    if (here()) window.scrollTo(0, y0);
     bdPaint();
     bdStatus((stopped ? 'Остановил. ' : 'Пролистал до конца. ') + 'Всего людей: ' + bdState.users.length + bdWatchSummary(), 'ok');
   }
@@ -8654,11 +8690,13 @@
       bdFrame.style.setProperty('--ts', Math.max(0.3, Math.min(0.62, (left - 32) / 1280, (innerHeight - 40) / 900)).toFixed(3));
     }
   }
+  let bdQuit = null;
   const bdOpenUrl = (url) => new Promise((res) => {
     const f = bdFrameEl();
     let done = false;
-    const fin = (ok) => { if (done) return; done = true; f.removeEventListener('load', onLoad); res(ok); };
+    const fin = (ok) => { if (done) return; done = true; bdQuit = null; f.removeEventListener('load', onLoad); res(ok); };
     const onLoad = () => fin(true);
+    bdQuit = () => fin(false); // «Стоп» не ждёт, пока чужой профиль догрузится
     f.addEventListener('load', onLoad);
     setTimeout(() => fin(false), 25000);
     f.src = url;
@@ -8993,6 +9031,7 @@
     if (needWatch && !todo.length && bdState.wbtn[k] && bdState.wbtn[k].isConnected) { out.push(await bdWatchBack(user, false)); return out; }
     if (!todo.length && !needWatch) return out;
     const loaded = await bdOpenUrl(location.origin + '/' + encodeURIComponent(user));
+    if (!bdState.running) return out;
     if (!loaded || !bdDoc()) return out.concat([{ s: 'err', why: 'профиль не открылся' }]);
     await sleep(1200 + Math.random() * 800); // даём профилю «проснуться», иначе первое нажатие DA пропускает
     const ctx = { menu: false, give: null };
@@ -9138,14 +9177,14 @@
   function bdPaint() {
     bdQ('#bdBadges').querySelectorAll('[data-v]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.v === 'watch' ? bd.watch : bd.badges.includes(b.dataset.v))));
     bdQ('#bdGap').value = bd.gap; bdQ('#bdSkip').checked = bd.skipGiven; bdQ('#bdShow').checked = bd.show;
-    bdQ('#bdGo').classList.toggle('stop', bdState.running);
-    const n = bdChosen().length;
-    bdQ('#bdGoT').textContent = bdState.running ? 'Остановить' : bdState.arm ? 'Точно? Нажмите ещё раз' : 'Ответить всем' + (n ? ' (' + n + ')' : '');
-    bdQ('#bdScanT').textContent = bdState.scanning ? 'Стоп' : 'Сканировать всё';
+    const n = bdChosen().length, end = !!bdTail && !bdState.running, on = bdState.running || end; // end — «Стоп» нажат, заканчиваю с последним человеком
+    bdQ('#bdGo').classList.toggle('stop', on);
+    bdQ('#bdGoT').textContent = end ? 'Останавливаю…' : bdState.running ? 'Остановить' : bdState.arm ? 'Точно? Нажмите ещё раз' : 'Ответить всем' + (n ? ' (' + n + ')' : '');
+    bdQ('#bdScanT').textContent = bdState.ending ? 'Останавливаю…' : bdState.scanning ? 'Стоп' : 'Сканировать всё';
     bdQ('#bdScan').classList.toggle('busy', bdState.scanning);
-    bdQ('#bdScan').disabled = bdState.running || !!bdState.teach;
-    ['#bdPick', '#bdTeach'].forEach((s) => { bdQ(s).disabled = bdState.running || bdState.scanning || !!bdState.teach; });
-    bdQ('#bdGo').disabled = bdState.scanning || !!bdState.teach;
+    bdQ('#bdScan').disabled = on || bdState.ending || !!bdState.teach;
+    ['#bdPick', '#bdTeach'].forEach((s) => { bdQ(s).disabled = on || bdState.scanning || !!bdState.teach; });
+    bdQ('#bdGo').disabled = bdState.scanning || end || !!bdState.teach;
     // калибровка пройдена — зелёный значок с галочкой; нажать ещё раз — пройти заново
     const cal = Object.keys(bdSel).length > 0, tb = bdQ('#bdTeach');
     bdQ('#bdTeachOk').hidden = !cal; tb.classList.toggle('done', cal);
@@ -9255,6 +9294,8 @@
   }
 
   // ---------- запуск ----------
+  // «Стоп» и сразу «Ответить всем»: пока прошлый круг не закончился, новый не начинаем — иначе их станет два
+  let bdTail = null;
   async function bdRun() {
     const users = bdChosen(), badges = bdBadges();
     if (!badges.length && !bd.watch) return bdStatus('Выберите бейдж или «Подписаться в ответ»', 'err');
@@ -9276,7 +9317,7 @@
       bdStatus(what + ' → ' + u + ' (' + (i + 1) + ' из ' + users.length + ')', 'run');
       let res;
       try { res = await bdDoOne(u, badges); } catch (e) { res = [{ s: 'err', why: String(e && e.message || e) }]; }
-      if (!bdState.running && !res.length) { delete bdState.st[k]; break; }
+      if (!bdState.running) { res = res.filter((r) => r.s !== 'err'); if (!res.length) { delete bdState.st[k]; break; } } // «Стоп» посреди человека — это не ошибка
       const bad = res.find((r) => r.s === 'err');
       const s = bad ? 'err' : res.length && res.every((r) => r.s === 'skip') ? 'skip' : res.length ? 'ok' : 'skip';
       bdState.st[k] = s;
@@ -9285,7 +9326,7 @@
       bdPaintUsers();
       if (bad && bad.stop) { endMsg = 'Остановлено: ' + bad.why; break; }
       if (streak >= 3) { endMsg = '3 ошибки подряд: ' + lastWhy; break; }
-      if (i < users.length - 1 && bdState.running) await sleep(Math.max(1000, bd.gap * 1000 * (0.7 + Math.random() * 0.6)));
+      if (i < users.length - 1) { const t = Date.now() + Math.max(1000, bd.gap * 1000 * (0.7 + Math.random() * 0.6)); while (bdState.running && Date.now() < t) await sleep(300); }
     }
     const done = ok + skip + err, byUser = !bdState.running && !endMsg && done < users.length;
     bdState.running = false; bdProg(null);
@@ -9380,8 +9421,9 @@
     bdQ('#bdSkip').onchange = (e) => { bd.skipGiven = e.target.checked; bdSave(); bdPaint(); };
     bdQ('#bdShow').onchange = (e) => { bd.show = e.target.checked; bdSave(); bdFramePaint(); };
     bdQ('#bdGo').onclick = () => {
-      if (bdState.running) { bdState.running = false; bdStatus('Останавливаю…'); bdPaint(); return; }
-      bdRun();
+      if (bdState.running) { bdState.running = false; if (bdQuit) bdQuit(); bdStatus('Останавливаю…'); bdPaint(); return; }
+      if (bdTail) return;
+      bdTail = bdRun().finally(() => { bdTail = null; bdPaint(); });
     };
     bdQ('#bdClose').onclick = bdClose;
     bdCard.addEventListener('keydown', (e) => { if (e.key === 'Escape') { bdClose(); e.stopPropagation(); } });
